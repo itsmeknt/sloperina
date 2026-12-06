@@ -81,6 +81,12 @@ static bool readable(uintptr_t addr, size_t size)
   return addr && !(addr & 7) && sys_mapped(addr, size, SYS_PERM_R);
 }
 
+/* the same for a write (an actor's fields are 4-aligned at most: the offsets used here are even) */
+static bool writable(uintptr_t addr, size_t size)
+{
+  return addr && !(addr & 3) && sys_mapped(addr, size, SYS_PERM_R | SYS_PERM_W);
+}
+
 static bool starts_with(const char *s, const char *prefix)
 {
   for (; *prefix; s++, prefix++)
@@ -197,6 +203,47 @@ bool actor_invincible(uintptr_t actor)
   bool invincible, from_start;
   actor_invincibility(actor, &invincible, &from_start);
   return invincible;
+}
+
+/* PhysicsComponent::forceSetPosAndRot(phys, pos, rot, immediate): the game's own teleport (FINDINGS 9.47), rot NaN
+ * to keep the facing */
+typedef bool (*actor_force_pos_t)(uintptr_t physics_comp, const float pos[3], const float rot[9], bool immediate);
+#define MOVE_COMPONENTS 0x270u /* [[actor+0x270]+0x50] the PhysicsComponent */
+#define MOVE_PHYSICS 0x50u
+#define MOVE_POS 0x31Cu        /* the actor's own world position (3 floats), which forceSetPosAndRot doesn't write */
+#define MOVE_FORCE_POS 0x358u  /* where the game's ExecuteActorForceSetPos takes one from, without that call */
+#define MOVE_FLAGS 0x4A8u      /* ... and the flag that holds it back (bit 15) */
+
+bool actor_move(uintptr_t actor, const float pos[3])
+{
+  actor_read_t a;
+  if (!actor || !pos || !actor_read(actor, &a))
+    return false;
+  uintptr_t physics = 0;
+  if (readable(actor + MOVE_COMPONENTS, 8)) {
+    uintptr_t components = *(uintptr_t *)(actor + MOVE_COMPONENTS);
+    if (components && !(components & 7u) && readable(components + MOVE_PHYSICS, 8)) {
+      uintptr_t p = *(uintptr_t *)(components + MOVE_PHYSICS);
+      physics = p && !(p & 7u) && readable(p, 0x40) ? p : 0;
+    }
+  }
+  bool moved = false;
+  if (physics && z64hd_game && z64hd_game->actor_force_set_pos) {
+    float nan_rot[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    uint32_t qnan = 0x7FC00000u;
+    memcpy(nan_rot, &qnan, 4);
+    moved = MAIN_FN(actor_force_pos_t, z64hd_game->actor_force_set_pos)(physics, pos, nan_rot, true);
+  }
+  if (!moved) { /* no such function for this build, or the physics refused it: the actor's own request will do it */
+    if (!readable(actor + MOVE_FORCE_POS, 12) || !writable(actor + MOVE_FORCE_POS, 12))
+      return false;
+    memcpy((void *)(actor + MOVE_FORCE_POS), pos, 12);
+    if (writable(actor + MOVE_FLAGS, 4))
+      *(volatile uint32_t *)(actor + MOVE_FLAGS) &= ~0x8000u;
+  }
+  if (writable(actor + MOVE_POS, 12)) /* (the game's own queries read this one) */
+    memcpy((void *)(actor + MOVE_POS), pos, 12);
+  return true;
 }
 
 /* --- the walk ------------------------------------------------------------------------------------ */

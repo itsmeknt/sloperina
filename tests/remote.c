@@ -128,10 +128,21 @@ spawn_poll_t actor_spawn_poll(uintptr_t *handle, uintptr_t *actor)
   return SPAWN_MADE;
 }
 void actor_spawn_cancel(uintptr_t *handle) { *handle = 0; }
+static float test_actor_pos[3] = { 1.5f, 2, -3 };
 bool actor_read(uintptr_t actor, actor_read_t *out)
 {
-  *out = (actor_read_t){ .name = "made", .running = true, .state = 4 };
+  *out = (actor_read_t){ .name = "made", .running = true, .state = 4, .pos = { test_actor_pos[0], test_actor_pos[1],
+                                                                                test_actor_pos[2] } };
   return true;
+}
+static uintptr_t moved_actor; /* the last actor_move */
+static float moved_to[3];
+static bool move_refused;
+bool actor_move(uintptr_t actor, const float pos[3])
+{
+  moved_actor = actor;
+  moved_to[0] = pos[0], moved_to[1] = pos[1], moved_to[2] = pos[2];
+  return !move_refused;
 }
 
 /* the message window and the running event, as the test sets them */
@@ -258,7 +269,8 @@ void drownview_text(int which, char *buf, int len) { (void)which; snprintf(buf, 
 int drownview_respawn(uintptr_t actor, float out[3]) { (void)actor; (void)out; return 0; }
 void drownview_dump(uintptr_t actor) { (void)actor; }
 void drownview_toggle(uintptr_t actor) { (void)actor; }
-int drownview_kind(uintptr_t actor) { (void)actor; return 0; }
+static int test_drown_kind; /* what drownview_kind says: 0 nothing drowns, 1 a cucco */
+int drownview_kind(uintptr_t actor) { (void)actor; return test_drown_kind; }
 int interactview_door_is_open(uintptr_t door) { return (void)door, -1; }
 float interactview_door_angle(uintptr_t door) { return (void)door, -1; }
 void menu_goto(menu_t *m) { menu_current = m; }
@@ -948,6 +960,49 @@ int main(void)
   out_has(" 2 err event: at <x> <y> <z> [facing]\n");
   out_has(" 3 err event: <name> [here | actor <name> | at <x> <y> <z> [facing]]\n");
   out_has(" 4 err event: a starter isn't known for this game version\n");
+
+  /* poke: bytes straight into memory, said back; a value that doesn't fit its type, or nothing to write, is an error */
+  {
+    uint32_t cell = 0;
+    float floats[3] = { 0, 0, 0 };
+    char script[512];
+    snprintf(script, sizeof(script), "poke %lx u32 1234\npoke %lx f32 1.5 -2.25 100.125\npoke %lx u8 300\n"
+                                     "poke %lx u32\npoke %lx nope 1\npoke 0 u32 1\n",
+             (unsigned long)(uintptr_t)&cell, (unsigned long)(uintptr_t)floats, (unsigned long)(uintptr_t)&cell,
+             (unsigned long)(uintptr_t)&cell, (unsigned long)(uintptr_t)&cell);
+    run_script(script);
+    assert(cell == 1234);
+    assert(floats[0] == 1.5f && floats[1] == -2.25f && floats[2] == 100.125f);
+    out_has(" 1 ok poke 0x");
+    out_has(" u32 1: 1234\n");
+    out_has(" 2 ok poke 0x");
+    out_has(" f32 3: 1.5000 -2.2500 100.1250\n");
+    out_has(" 3 err poke: 300 doesn't fit a u8\n");
+    out_has(" 4 err poke: a value to write\n");
+    out_has(" 5 err poke: <hex address> u8|u16|u32|u64|f32 <value> ...\n");
+    out_has(" 6 err poke: <hex address> u8|u16|u32|u64|f32 <value> ...\n");
+    assert(cell == 1234);   /* (nothing of the bad ones got written) */
+  }
+
+  /* forcedrown: the animal put that far under where it is (the game's own teleport), so its own water test drowns it */
+  test_drown_kind = 1;   /* (a cucco) */
+  test_actor_pos[1] = 2.5f;
+  run_script("forcedrown 0x1000\nforcedrown 0x1000 0.5\nforcedrown 0x1000 0.05\nforcedrown\n");
+  out_has(" 1 ok forcedrown: made 0x1000 from y 2.500 to 0.500 (2.00 m under it); drown state -\n");
+  assert(moved_actor == 0x1000 && moved_to[0] == 1.5f && moved_to[2] == -3);
+  assert(moved_to[1] == 2.0f);   /* (the last one that moved him: 0.5 m under 2.5) */
+  out_has(" 2 ok forcedrown: made 0x1000 from y 2.500 to 2.000 (0.50 m under it); drown state -\n");
+  out_has(" 3 err forcedrown: 0.1 to 100 metres under it, 2 unless said\n");
+  out_has(" 4 err forcedrown: <hex actor> [metres under it]\n");
+  test_drown_kind = 0;
+  run_script("forcedrown 0x1000\n");
+  out_has(" 1 err forcedrown: made doesn't drown\n");
+  test_drown_kind = 1;
+  move_refused = true;
+  run_script("forcedrown 0x1000\n");
+  out_has(" 1 err forcedrown: 0x1000 can't be moved\n");
+  move_refused = false;
+  test_actor_pos[1] = 2;
 
   /* flag: read a Bool, set it, by name or hash; no such field; bad hash or value */
   run_script("flag Market_A\nflag Market_A 1\nflag 0x39d7877d\nflag 0x39d7877d 0\nflag Other\nflag 0xZZ\n"

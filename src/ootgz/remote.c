@@ -1036,6 +1036,96 @@ static void run_actor(char *args)
 }
 
 /* "peek <hex address> [bytes]": memory, as 8-byte words (up to 256 bytes), for finding where the game keeps things */
+/* "poke <hex address> <u8|u16|u32|u64|f32> <value> ...": those bytes written straight into memory (8 at most), and
+ * what it holds now said back. The value's type is the field's, so a float is a decimal and the others decimal or 0x
+ * hex; the whole span is checked writable first, so a wrong address writes nothing. */
+#define POKE_MAX 8
+static bool parse_u64(const char *s, uint64_t *out)
+{
+  uint64_t value = 0;
+  if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+    for (s += 2; *s; s++) {
+      int digit = *s >= '0' && *s <= '9' ? *s - '0' : *s >= 'a' && *s <= 'f' ? *s - 'a' + 10
+                : *s >= 'A' && *s <= 'F' ? *s - 'A' + 10 : -1;
+      if (digit < 0)
+        return false;
+      value = value * 16 + (uint64_t)digit;
+    }
+    *out = value;
+    return true;
+  }
+  if (!*s)
+    return false;
+  for (; *s; s++) {
+    if (*s < '0' || *s > '9')
+      return false;
+    value = value * 10 + (uint64_t)(*s - '0');
+  }
+  *out = value;
+  return true;
+}
+
+static void run_poke(char *args)
+{
+  uintptr_t address = (uintptr_t)parse_hex(take_word(&args));
+  char *kind = take_word(&args);
+  int size = same(kind, "u8") ? 1 : same(kind, "u16") ? 2 : same(kind, "u32") ? 4 : same(kind, "u64") ? 8
+           : same(kind, "f32") ? 4 : 0;
+  bool is_f32 = same(kind, "f32");
+  if (!address || !size) {
+    result(false, "poke: <hex address> u8|u16|u32|u64|f32 <value> ...");
+    return;
+  }
+  uint8_t bytes[POKE_MAX * 8];
+  int n = 0;
+  for (char *word = take_word(&args); *word; word = take_word(&args)) {
+    if (n >= POKE_MAX) {
+      result(false, "poke: at most %d values at once", POKE_MAX);
+      return;
+    }
+    uint64_t bits = 0;
+    if (is_f32) {
+      double v;
+      if (!parse_decimal(word, &v)) {
+        result(false, "poke: %s is not a number", word);
+        return;
+      }
+      float f = (float)v;
+      memcpy(&bits, &f, 4);
+    } else if (!parse_u64(word, &bits)) {
+      result(false, "poke: %s is not a number", word);
+      return;
+    } else if (size < 8 && bits >> (size * 8)) {
+      result(false, "poke: %s doesn't fit a %s", word, kind);
+      return;
+    }
+    memcpy(bytes + (size_t)n++ * (size_t)size, &bits, (size_t)size);
+  }
+  if (!n) {
+    result(false, "poke: a value to write");
+    return;
+  }
+  if (!sys_mapped(address, (size_t)(n * size), SYS_PERM_R | SYS_PERM_W)) {
+    result(false, "poke: %#lx (%d bytes) isn't writable", (unsigned long)address, n * size);
+    return;
+  }
+  memcpy((void *)address, bytes, (size_t)(n * size));
+  char now[160];
+  int used = 0; /* (read back: what the memory holds now, not what was asked for) */
+  for (int i = 0; i < n && used < (int)sizeof(now) - 24; i++) {
+    uint64_t bits = 0;
+    memcpy(&bits, (const void *)(address + (uintptr_t)(i * size)), (size_t)size);
+    if (is_f32) {
+      float f;
+      memcpy(&f, &bits, 4);
+      used += snprintf(now + used, sizeof(now) - (size_t)used, "%s%.4f", i ? " " : "", (double)f);
+    } else {
+      used += snprintf(now + used, sizeof(now) - (size_t)used, "%s%llu", i ? " " : "", (unsigned long long)bits);
+    }
+  }
+  result(true, "poke %#lx %s %d: %s", (unsigned long)address, kind, n, now);
+}
+
 static void run_peek(char *args)
 {
   char *word = take_word(&args);
@@ -1128,6 +1218,42 @@ static void run_drown(char *args)
   result(kind != 0, "drown: %s %#lx (%s): %s, drown %s, fade %s, respawn %s; back at %s %.2f %.2f %.2f", name,
          (unsigned long)found[0], kinds[kind >= 0 && kind < 4 ? kind : 0], state, drown, fade, back,
          ats[at >= 0 && at < 5 ? at : 0], (double)p[0], (double)p[1], (double)p[2]);
+}
+
+/* "forcedrown <hex actor> [metres]": the animal put that far (2 m unless said) under where it is, through the game's
+ * own teleport (actor_move, FINDINGS 9.47). The game drowns whatever its water test finds in water deeper than the
+ * actor's DrownWaterDepth (0.3 m for a cucco), so putting it under the water starts its own drowning: a cucco held at
+ * Kakariko's well's ledge drowns in Link's hands, which the cuccotest does by setting it down and catching it again.
+ * Its drown state is said as the command leaves it (the state machine takes a frame or two to start). */
+static void run_forcedrown(char *args)
+{
+  char *name = take_word(&args);
+  actor_read_t a;
+  uintptr_t actor = (uintptr_t)parse_hex(name);
+  if (!actor || !actor_read(actor, &a)) {
+    result(false, "forcedrown: <hex actor> [metres under it]");
+    return;
+  }
+  double metres = 2;
+  char *how_deep = take_word(&args);
+  if (*how_deep && (!parse_decimal(how_deep, &metres) || metres < 0.1 || metres > 100)) {
+    result(false, "forcedrown: 0.1 to 100 metres under it, 2 unless said");
+    return;
+  }
+  if (!drownview_kind(actor)) {
+    result(false, "forcedrown: %s doesn't drown", a.name ? a.name : "that actor");
+    return;
+  }
+  float to[3] = { a.pos[0], a.pos[1] - (float)metres, a.pos[2] };
+  if (!actor_move(actor, to)) {
+    result(false, "forcedrown: %#lx can't be moved", (unsigned long)actor);
+    return;
+  }
+  drownview_watch(actor);
+  char state[40];
+  drownview_text(DW_STATE, state, sizeof(state));
+  result(true, "forcedrown: %s %#lx from y %.3f to %.3f (%.2f m under it); drown state %s",
+         a.name ? a.name : "?", (unsigned long)actor, (double)a.pos[1], (double)to[1], metres, state);
 }
 
 static void run_actors(const char *args)
@@ -2111,6 +2237,10 @@ static void run_line(char *line, bool held)
     int64_t bytes = 0;
     bool ok = physdump_write(*name ? name : "phys", &records, &bytes);
     result(ok, "physdump: %d records, %lld bytes", records, (long long)bytes);
+  } else if (same(verb, "poke")) {
+    run_poke(args);
+  } else if (same(verb, "forcedrown")) {
+    run_forcedrown(args);
   } else if (same(verb, "peek")) {
     run_peek(args);
   } else if (same(verb, "doortimer")) {
