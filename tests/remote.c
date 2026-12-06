@@ -128,21 +128,20 @@ spawn_poll_t actor_spawn_poll(uintptr_t *handle, uintptr_t *actor)
   return SPAWN_MADE;
 }
 void actor_spawn_cancel(uintptr_t *handle) { *handle = 0; }
-static float test_actor_pos[3] = { 1.5f, 2, -3 };
 bool actor_read(uintptr_t actor, actor_read_t *out)
 {
-  *out = (actor_read_t){ .name = "made", .running = true, .state = 4, .pos = { test_actor_pos[0], test_actor_pos[1],
-                                                                                test_actor_pos[2] } };
+  *out = (actor_read_t){ .name = "made", .running = true, .state = 4 };
   return true;
 }
-static uintptr_t moved_actor; /* the last actor_move */
-static float moved_to[3];
-static bool move_refused;
-bool actor_move(uintptr_t actor, const float pos[3])
+/* the drowning the forcedrown command starts (memfile_cucco_drown): which actor, and whether the game took it */
+static uintptr_t drowning_actor;
+static int drown_refused;   /* (the rc memfile_cucco_drown gives: 0 took it) */
+int memfile_cucco_drown(uintptr_t actor, int *via)
 {
-  moved_actor = actor;
-  moved_to[0] = pos[0], moved_to[1] = pos[1], moved_to[2] = pos[2];
-  return !move_refused;
+  drowning_actor = actor;
+  if (via)
+    *via = 1;
+  return drown_refused;
 }
 
 /* the message window and the running event, as the test sets them */
@@ -984,25 +983,20 @@ int main(void)
     assert(cell == 1234);   /* (nothing of the bad ones got written) */
   }
 
-  /* forcedrown: the animal put that far under where it is (the game's own teleport), so its own water test drowns it */
+  /* forcedrown: a cucco's own drowning started where it is, moving nothing (the game's InterruptDrown, one AI tick) */
   test_drown_kind = 1;   /* (a cucco) */
-  test_actor_pos[1] = 2.5f;
-  run_script("forcedrown 0x1000\nforcedrown 0x1000 0.5\nforcedrown 0x1000 0.05\nforcedrown\n");
-  out_has(" 1 ok forcedrown: made 0x1000 from y 2.500 to 0.500 (2.00 m under it); drown state -\n");
-  assert(moved_actor == 0x1000 && moved_to[0] == 1.5f && moved_to[2] == -3);
-  assert(moved_to[1] == 2.0f);   /* (the last one that moved him: 0.5 m under 2.5) */
-  out_has(" 2 ok forcedrown: made 0x1000 from y 2.500 to 2.000 (0.50 m under it); drown state -\n");
-  out_has(" 3 err forcedrown: 0.1 to 100 metres under it, 2 unless said\n");
-  out_has(" 4 err forcedrown: <hex actor> [metres under it]\n");
-  test_drown_kind = 0;
+  run_script("forcedrown 0x1000\nforcedrown\nforcedrown 0x1000 x\n");
+  out_has(" 1 ok forcedrown: made 0x1000 drowning (via 1); drown state -\n");
+  assert(drowning_actor == 0x1000);
+  out_has(" 2 err forcedrown: <hex actor>\n");
+  test_drown_kind = 2;   /* (a dog: this recipe is the cucco's) */
   run_script("forcedrown 0x1000\n");
-  out_has(" 1 err forcedrown: made doesn't drown\n");
+  out_has(" 1 err forcedrown: made isn't a cucco (its drowning is the one this starts)\n");
   test_drown_kind = 1;
-  move_refused = true;
+  drown_refused = 3;
   run_script("forcedrown 0x1000\n");
-  out_has(" 1 err forcedrown: 0x1000 can't be moved\n");
-  move_refused = false;
-  test_actor_pos[1] = 2;
+  out_has(" 1 err forcedrown: the game wouldn't start it (rc 3, via 1)\n");
+  drown_refused = 0;
 
   /* flag: read a Bool, set it, by name or hash; no such field; bad hash or value */
   run_script("flag Market_A\nflag Market_A 1\nflag 0x39d7877d\nflag 0x39d7877d 0\nflag Other\nflag 0xZZ\n"

@@ -14,6 +14,7 @@
 #include "input.h"
 #include "pausemgr.h"
 #include "link.h"
+#include "memfile.h"
 #include "menu.h"
 #include "levitate.h"
 #include "menus.h"
@@ -1220,40 +1221,35 @@ static void run_drown(char *args)
          ats[at >= 0 && at < 5 ? at : 0], (double)p[0], (double)p[1], (double)p[2]);
 }
 
-/* "forcedrown <hex actor> [metres]": the animal put that far (2 m unless said) under where it is, through the game's
- * own teleport (actor_move, FINDINGS 9.47). The game drowns whatever its water test finds in water deeper than the
- * actor's DrownWaterDepth (0.3 m for a cucco), so putting it under the water starts its own drowning: a cucco held at
- * Kakariko's well's ledge drowns in Link's hands, which the cuccotest does by setting it down and catching it again.
- * Its drown state is said as the command leaves it (the state machine takes a frame or two to start). */
+/* "forcedrown <hex actor>": a cucco's own drowning started where it is, moving nothing — the game's InterruptDrown
+ * armed for one AI tick, the way a memfile restore of a drowning cucco does it (FINDINGS 9.47). A cucco Link is holding
+ * drowns in his hands: its WarpPos is frozen while it does (that is the trick the cuccotest does by setting it down and
+ * catching it again). The drown state is said as the command leaves it (the game switches to it on the next frame). */
 static void run_forcedrown(char *args)
 {
   char *name = take_word(&args);
   actor_read_t a;
   uintptr_t actor = (uintptr_t)parse_hex(name);
   if (!actor || !actor_read(actor, &a)) {
-    result(false, "forcedrown: <hex actor> [metres under it]");
+    result(false, "forcedrown: <hex actor>");
     return;
   }
-  double metres = 2;
-  char *how_deep = take_word(&args);
-  if (*how_deep && (!parse_decimal(how_deep, &metres) || metres < 0.1 || metres > 100)) {
-    result(false, "forcedrown: 0.1 to 100 metres under it, 2 unless said");
+  if (drownview_kind(actor) != DV_CUCCO) {
+    result(false, "forcedrown: %s isn't a cucco (its drowning is the one this starts)",
+           a.name ? a.name : "that actor");
     return;
   }
-  if (!drownview_kind(actor)) {
-    result(false, "forcedrown: %s doesn't drown", a.name ? a.name : "that actor");
-    return;
-  }
-  float to[3] = { a.pos[0], a.pos[1] - (float)metres, a.pos[2] };
-  if (!actor_move(actor, to)) {
-    result(false, "forcedrown: %#lx can't be moved", (unsigned long)actor);
+  int via = 0;
+  int rc = memfile_cucco_drown(actor, &via);
+  if (rc != 0) {
+    result(false, "forcedrown: the game wouldn't start it (rc %d, via %d)", rc, via);
     return;
   }
   drownview_watch(actor);
   char state[40];
   drownview_text(DW_STATE, state, sizeof(state));
-  result(true, "forcedrown: %s %#lx from y %.3f to %.3f (%.2f m under it); drown state %s",
-         a.name ? a.name : "?", (unsigned long)actor, (double)a.pos[1], (double)to[1], metres, state);
+  result(true, "forcedrown: %s %#lx drowning (via %d); drown state %s", a.name ? a.name : "?",
+         (unsigned long)actor, via, state);
 }
 
 static void run_actors(const char *args)

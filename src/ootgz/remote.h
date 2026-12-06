@@ -92,10 +92,9 @@
  *   poke <hex address> <u8|u16|u32|u64|f32> <value> ...
  *                              debugging: those bytes written straight into memory (up to 8 values), and what it holds
  *                              now; the whole span has to be writable, so a wrong address writes nothing
- *   forcedrown <hex actor> [metres]
- *                              debugging: the animal put that far (2 m) under where it is, through the game's own
- *                              teleport, so the game's water test finds it deep enough and its own drowning takes over
- *                              (a cucco needs 0.3 m: at the well's ledge it drowns in Link's hands; FINDINGS 9.47)
+ *   forcedrown <hex actor>     debugging: a cucco's own drowning started where it is, moving nothing (the game's
+ *                              InterruptDrown armed for one AI tick, as a memfile restore does: FINDINGS 9.47); a
+ *                              cucco Link holds drowns in his hands
  * A menu path is the names from the top menu down (or, starting "~/", from the menu on screen), "/" between them, any case ("cheats/infinite magic",
  * "scene/end cutscene"); "name#2" is the second item of that name, "@7" the menu's item number 7 (list shows
  * the numbers), for lines with no name.

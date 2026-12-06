@@ -2947,6 +2947,36 @@ static int cucco_trigger_drown_interrupt(uintptr_t actor, uintptr_t bsa, const m
   return bsa_request_verb(bsa, ACTION_VERB_DROWN, 0, BSA_VERB_FORCE_DIRECT);
 }
 
+/* Its water contact marked "in the water", and left that way: a cucco picked up in the middle of drowning keeps those
+ * values frozen (FINDINGS 9.47, "Frozen WaterContactInfo while held out of water") because a held actor's contact isn't
+ * updated, and the drown's own nodes read them to step on — its jumps stall at "1 of 3" without (9.47). A cucco that
+ * isn't held has its contact updated by the game again, so this corrects itself. */
+static void cucco_arm_water_contact(uintptr_t actor)
+{
+  uintptr_t wi = actor_water_contact_info(actor, true);
+  if (!wi)
+    return;
+  uint16_t f1d0 = 0;
+  float depth = 100.0f;
+  memcpy(&f1d0, (const void *)(wi + 0x1D0), 2);
+  f1d0 |= 1u;
+  memcpy((void *)(wi + 0x1D0), &f1d0, 2);
+  *(volatile uint8_t *)(wi + 0x190) |= 1u;
+  memcpy((void *)(wi + 0x120), &depth, 4);
+}
+
+int memfile_cucco_drown(uintptr_t actor, int *via)
+{
+  uintptr_t bsa = actor_bsa_comp(actor);
+  if (!actor || !bsa || !z64hd_game || !z64hd_game->ai_controller_update)
+    return -1;
+  memfile_cucco_t c = { 0 }; /* (nothing saved: the drown's first stage, no force warp) */
+  int rc = cucco_trigger_drown_interrupt(actor, bsa, &c, via);
+  if (rc == 0)
+    cucco_arm_water_contact(actor); /* (the trigger restores it; the drown needs it marked to go on) */
+  return rc;
+}
+
 static void queue_drown_job(uintptr_t actor, const memfile_cucco_t *c, int delay)
 {
   if (!actor || !c || !(c->flags & CUCCO_F_DROWN))

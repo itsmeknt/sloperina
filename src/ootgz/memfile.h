@@ -4,6 +4,7 @@
 #define OOTGZ_MEMFILE_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #define MEMFILE_SLOTS     5
 #define MEMFILE_NAME_MAX  30 /* an exported memfile's name (its file: <name>.szm) */
@@ -26,6 +27,11 @@ bool        memfile_busy(void);
 bool        memfile_loading(void); /* true while a memfile load (fast or full) is in progress */
 void        memfile_slot_text(int s, char *buf, int len); /* for the memfiles menu */
 const char *memfile_status(void);                         /* current save/load line, or "" */
+
+/* A cucco's own drowning started where it is, moving nothing (FINDINGS 9.47's InterruptDrown recipe: its water contact
+ * armed for one AI tick, then restored — a cucco held by Link drowns in his hands, which is what a memfile restore of
+ * one does). 0 when the game took it; via: 1 the interrupt arm, 2 the action verb; game thread */
+int memfile_cucco_drown(uintptr_t actor, int *via);
 
 /* sharing memfiles as .szm files in sloperinaGZ/memfiles and folders made in it (only when asked: nothing is
  * written on its own). One folder is looked at at a time: exports go into it, imports come from it. */

@@ -59,10 +59,6 @@ bool actor_read(uintptr_t actor, actor_read_t *out);
 bool actor_invincible(uintptr_t actor);
 /* actors.c: the same, and whether it can be killed (actor_read_t's killable); game thread */
 void actor_combat(uintptr_t actor, bool *invincible, bool *killable);
-/* actors.c: an actor put at a spot through the game's own forceSetPosAndRot, the teleport the drowning return uses
- * (FINDINGS 9.47: the physics body and the actor's own transform both, so LOD and the game's queries follow); its
- * facing stays as it is. False if it isn't an actor that can be read or moved now; game thread */
-bool actor_move(uintptr_t actor, const float pos[3]);
 /* actors.c: a string from its entry in the map's layout (its Dynamic: "Drop__DropActor", what a chest holds or a pot
  * drops), read from the layout file the game keeps loaded (FINDINGS 9.46); false where it has none (spawned actors,
  * the key not there, not a string); game thread */
