@@ -136,9 +136,11 @@ bool actor_read(uintptr_t actor, actor_read_t *out)
 /* the drowning the forcedrown command starts (memfile_cucco_drown): which actor, and whether the game took it */
 static uintptr_t drowning_actor;
 static int drown_refused;   /* (the rc memfile_cucco_drown gives: 0 took it) */
-int memfile_cucco_drown(uintptr_t actor, int *via)
+bool drowned_ticked;   /* (whether forcedrown asked for the tick variant) */
+int memfile_cucco_drown(uintptr_t actor, int *via, bool tick)
 {
   drowning_actor = actor;
+  drowned_ticked = tick;
   if (via)
     *via = 1;
   return drown_refused;
@@ -263,6 +265,7 @@ int actors_named(const char *name, uintptr_t *out, int max) { return (void)name,
 int guardview_rails_of(uintptr_t actor) { return (void)actor, 0; }
 void interactview_door_watch(uintptr_t door) { (void)door; }
 void interactview_door_text(char *buf, int len) { snprintf(buf, len, "closed"); }
+bool drown_logged; /* drownview.c's: the stages of a forced drown, to the log */
 void drownview_watch(uintptr_t actor) { (void)actor; }
 void drownview_text(int which, char *buf, int len) { (void)which; snprintf(buf, len, "-"); }
 int drownview_respawn(uintptr_t actor, float out[3]) { (void)actor; (void)out; return 0; }
@@ -986,13 +989,17 @@ int main(void)
   /* forcedrown: a cucco's own drowning started where it is, moving nothing (the game's InterruptDrown, one AI tick) */
   test_drown_kind = 1;   /* (a cucco) */
   run_script("forcedrown 0x1000\nforcedrown\nforcedrown 0x1000 x\n");
-  out_has(" 1 ok forcedrown: made 0x1000 drowning (via 1); drown state -\n");
+  out_has(" 1 ok forcedrown: made 0x1000 drowning (the game's own entry); drown state -\n");
+  assert(!drowned_ticked);
   assert(drowning_actor == 0x1000);
   out_has(" 2 err forcedrown: <hex actor>\n");
   test_drown_kind = 2;   /* (a dog: this recipe is the cucco's) */
   run_script("forcedrown 0x1000\n");
   out_has(" 1 err forcedrown: made isn't a cucco (its drowning is the one this starts)\n");
   test_drown_kind = 1;
+  run_script("forcedrown 0x1000 tick\n");
+  out_has(" 1 ok forcedrown: made 0x1000 drowning (ticked); drown state -\n");
+  assert(drowned_ticked);
   drown_refused = 3;
   run_script("forcedrown 0x1000\n");
   out_has(" 1 err forcedrown: the game wouldn't start it (rc 3, via 1)\n");

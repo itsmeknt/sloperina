@@ -45,6 +45,8 @@ bool drownview_active(void);
 
 /* game thread, once a frame, before airwall_frame */
 void drownview_frame(void);
+/* log every stage a watched drowning steps through (its node, counts left against its length, its rate, the frame) */
+extern bool drown_logged;
 /* game thread: the respawn points' lines (from, to) and colours (AW_RESPAWN); how many */
 #define DROWNVIEW_MAX_LINES 192
 int drownview_lines(float ends[][2][3], uint8_t colours[], int max);

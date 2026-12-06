@@ -425,6 +425,8 @@ bool drownview_lock_set(bool on)
   return true;
 }
 
+bool drown_logged; /* remote's forcedrown: log each stage the drowning steps through */
+
 static void watch_step(void)
 {
   info_t *in = info_of(watched);
@@ -459,8 +461,13 @@ static void watch_step(void)
     bool changed = c->last >= 0 && v != c->last;
     float d = changed ? v - c->last : 0;
     c->delta = d < 0 ? -d : d;
-    if (in->kind == DV_CUCCO && c->index == CUCCO_JUMP && changed && (c->quiet > 2 || v < c->last))
+    if (in->kind == DV_CUCCO && c->index == CUCCO_JUMP && changed && (c->quiet > 2 || v < c->last)) {
       jumps++; /* a new jump: started again, or after a pause */
+      if (drown_logged) /* (a jump reuses node 77, so this is the only way to see jumps 2 and 3) */
+        log_printf("drown: %#lx jump %d of %d, %.0f counts left of its %.0f, frame %u", /* not menu text */
+                   (unsigned long)watched, jumps, CUCCO_JUMPS, (double)left, (double)len,
+                   (unsigned)frame_counter());
+    }
     if (in->kind == DV_CUCCO && c->index == CUCCO_IN_WATER && changed && c->quiet > 2)
       jumps = 0; /* in the water again */
     c->quiet = changed ? 0 : c->quiet + 1;
@@ -486,6 +493,28 @@ static void watch_step(void)
   }
   if (best >= 0)
     last_index = in->counters[best].index, since = 0;
+  /* A line to the log as it steps through the drowning: which stage it went into, how much of it is left against
+   * its length, and how fast its counter runs (counts a frame). A drown that cycles too quickly is told apart here:
+   * a stage that starts part-way through (its length's leftover) or a counter running faster than the game's frame. */
+  static int logged = -1;
+  static uintptr_t logged_actor;
+  if (drown_logged && watched != logged_actor) { /* (a new animal: its first stage logs even if the node is the same) */
+    logged_actor = watched;
+    logged = -1;
+  }
+  if (drown_logged && best != logged) {
+    logged = best;
+    char state[40];
+    float left = 0, len = 0;
+    if (best >= 0 && counter_read(in, &in->counters[best], &left, &len)) {
+      drownview_text(DW_STATE, state, sizeof(state));
+      log_printf("drown: %#lx %s: node %d, %.0f of %.0f counts left, %.2f a frame, frame %u", /* not menu text */
+                 (unsigned long)watched, state, in->counters[best].index, (double)left, (double)len,
+                 (double)per_frame(), (unsigned)frame_counter());
+    } else {
+      log_printf("drown: %#lx idle, frame %u", (unsigned long)watched, (unsigned)frame_counter()); /* not menu text */
+    }
+  }
   else if (since < 100000)
     since++;
 }

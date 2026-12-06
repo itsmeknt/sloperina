@@ -2965,15 +2965,23 @@ static void cucco_arm_water_contact(uintptr_t actor)
   memcpy((void *)(wi + 0x120), &depth, 4);
 }
 
-int memfile_cucco_drown(uintptr_t actor, int *via)
+int memfile_cucco_drown(uintptr_t actor, int *via, bool tick)
 {
   uintptr_t bsa = actor_bsa_comp(actor);
-  if (!actor || !bsa || !z64hd_game || !z64hd_game->ai_controller_update)
+  if (via)
+    *via = 0;
+  if (!actor || !bsa || !z64hd_game)
     return -1;
   memfile_cucco_t c = { 0 }; /* (nothing saved: the drown's first stage, no force warp) */
+  cucco_prep_drown_enter(actor, &c); /* (IsSafeLandedFromDrown, so it starts at the water rather than the fade) */
+  cucco_arm_water_contact(actor);    /* (armed and left armed: where it goes on to read from) */
+  if (!tick)
+    return 0; /* the game's own InterruptSeq update finds the contact armed and enters the drown next frame */
+  if (!z64hd_game->ai_controller_update)
+    return -1;
   int rc = cucco_trigger_drown_interrupt(actor, bsa, &c, via);
   if (rc == 0)
-    cucco_arm_water_contact(actor); /* (the trigger restores it; the drown needs it marked to go on) */
+    cucco_arm_water_contact(actor); /* (the trigger restores what it armed; the drown's jumps need it marked) */
   return rc;
 }
 

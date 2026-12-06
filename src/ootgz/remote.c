@@ -1184,13 +1184,25 @@ static void run_door_timer(char *args)
 
 static uint64_t parse_hex(const char *s);
 
-/* "drown <name | 0xactor> [show]": the drown timer watch put on the first of that name, or that actor (as its actor
- * option does, without adding the watch), what it reads now and where it comes back; show: its respawn point drawn
- * too (or not: it flips) */
+/* "drown <name | 0xactor> [show] [log]": the drown timer watch put on the first of that name, or that actor (as its
+ * actor option does, without adding the watch), what it reads now and where it comes back; show: its respawn point
+ * drawn too (or not: it flips); log: each stage its drowning steps through written to the log */
 static void run_drown(char *args)
 {
   char *name = take_word(&args);
-  bool show = same(take_word(&args), "show");
+  bool show = false, log = false; /* show: its respawn point's ring too; log: each stage of its drowning, to the log */
+  for (char *word = take_word(&args); *word; word = take_word(&args)) {
+    if (same(word, "show"))
+      show = true;
+    else if (same(word, "log"))
+      log = true;
+    else {
+      result(false, "drown: <%s> [show] [log]", name);
+      return;
+    }
+  }
+  if (log)
+    drown_logged = true;
   uintptr_t found[8];
   int n = 0;
   if (name[0] == '0' && name[1] == 'x') {
@@ -1221,10 +1233,10 @@ static void run_drown(char *args)
          ats[at >= 0 && at < 5 ? at : 0], (double)p[0], (double)p[1], (double)p[2]);
 }
 
-/* "forcedrown <hex actor>": a cucco's own drowning started where it is, moving nothing — the game's InterruptDrown
- * armed for one AI tick, the way a memfile restore of a drowning cucco does it (FINDINGS 9.47). A cucco Link is holding
- * drowns in his hands: its WarpPos is frozen while it does (that is the trick the cuccotest does by setting it down and
- * catching it again). The drown state is said as the command leaves it (the game switches to it on the next frame). */
+/* "forcedrown <hex actor> [tick]": a cucco's own drowning started where it is, moving nothing. Its water contact is
+ * marked as in water and left that way; with no word, the game's own InterruptSeq update enters the drown on the next
+ * frame (the way it does in water), and "tick" runs the memfile restore's recipe instead (the arm and one AI update
+ * now: FINDINGS 9.47) if that doesn't take. A cucco Link is holding drowns in his hands, its WarpPos frozen meanwhile. */
 static void run_forcedrown(char *args)
 {
   char *name = take_word(&args);
@@ -1234,22 +1246,24 @@ static void run_forcedrown(char *args)
     result(false, "forcedrown: <hex actor>");
     return;
   }
+  bool tick = same(take_word(&args), "tick");
   if (drownview_kind(actor) != DV_CUCCO) {
     result(false, "forcedrown: %s isn't a cucco (its drowning is the one this starts)",
            a.name ? a.name : "that actor");
     return;
   }
   int via = 0;
-  int rc = memfile_cucco_drown(actor, &via);
+  int rc = memfile_cucco_drown(actor, &via, tick);
   if (rc != 0) {
     result(false, "forcedrown: the game wouldn't start it (rc %d, via %d)", rc, via);
     return;
   }
   drownview_watch(actor);
+  drown_logged = true; /* (its stages, to the log, so a drown that runs too fast shows where) */
   char state[40];
   drownview_text(DW_STATE, state, sizeof(state));
-  result(true, "forcedrown: %s %#lx drowning (via %d); drown state %s", a.name ? a.name : "?",
-         (unsigned long)actor, via, state);
+  result(true, "forcedrown: %s %#lx drowning (%s); drown state %s", a.name ? a.name : "?",
+         (unsigned long)actor, tick ? "ticked" : "the game's own entry", state);
 }
 
 static void run_actors(const char *args)
