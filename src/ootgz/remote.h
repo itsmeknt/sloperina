@@ -92,6 +92,10 @@
  *   poke <hex address> <u8|u16|u32|u64|f32> <value> ...
  *                              debugging: those bytes written straight into memory (up to 8 values), and what it holds
  *                              now; the whole span has to be writable, so a wrong address writes nothing
+ *   drownnodes <actor or hex> [index]
+ *                              debugging: a drowning module's nodes to the log (index, vtable, fields) and, for the node
+ *                              given (125 unless said: a cucco's looking for land), its words and which point at another
+ *                              node (its transitions)
  *   forcedrown <hex actor> [tick]
  *                              debugging: a cucco's own drowning started where it is, moving nothing; its water contact
  *                              marked and the game's own update left to enter it (tick: the memfile restore's arm and

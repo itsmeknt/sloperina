@@ -57,5 +57,10 @@ float drownview_cucco_respawn_in(uintptr_t actor);
 
 /* debugging: the actor's drowning module, counters and respawn point to the log (remote "aidump") */
 void drownview_dump(uintptr_t actor);
+/* the module's nodes' state before a drown: kept when its actor is first drowned in this session and put back before
+ * every later one, so a repeat drown runs like the first (game thread, before starting one) */
+void drownview_fresh_state(uintptr_t actor);
+/* debugging: the module's nodes and, for the one given, its words and the nodes they point at (remote "drownnodes") */
+void drownview_nodes(uintptr_t actor, int want);
 
 #endif

@@ -270,6 +270,9 @@ void drownview_watch(uintptr_t actor) { (void)actor; }
 void drownview_text(int which, char *buf, int len) { (void)which; snprintf(buf, len, "-"); }
 int drownview_respawn(uintptr_t actor, float out[3]) { (void)actor; (void)out; return 0; }
 void drownview_dump(uintptr_t actor) { (void)actor; }
+void drownview_fresh_state(uintptr_t actor) { (void)actor; }
+static int nodes_wanted = -1; /* (what the last drownnodes asked for) */
+void drownview_nodes(uintptr_t actor, int want) { (void)actor; nodes_wanted = want; }
 void drownview_toggle(uintptr_t actor) { (void)actor; }
 static int test_drown_kind; /* what drownview_kind says: 0 nothing drowns, 1 a cucco */
 int drownview_kind(uintptr_t actor) { (void)actor; return test_drown_kind; }

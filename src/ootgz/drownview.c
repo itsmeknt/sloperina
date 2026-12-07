@@ -23,6 +23,7 @@
 #include "z64hd.h"
 
 float sinf(float x), cosf(float x); /* from sdk */
+float atan2f(float y, float x); /* from sdk */
 
 #define PI 3.14159265f
 
@@ -427,6 +428,8 @@ bool drownview_lock_set(bool on)
 
 bool drown_logged; /* remote's forcedrown: log each stage the drowning steps through */
 
+static void log_look_turn(uintptr_t actor); /* (below, with the blackboard reader it needs) */
+
 static void watch_step(void)
 {
   info_t *in = info_of(watched);
@@ -495,15 +498,28 @@ static void watch_step(void)
     last_index = in->counters[best].index, since = 0;
   /* A line to the log as it steps through the drowning: which stage it went into, how much of it is left against
    * its length, and how fast its counter runs (counts a frame). A drown that cycles too quickly is told apart here:
-   * a stage that starts part-way through (its length's leftover) or a counter running faster than the game's frame. */
-  static int logged = -1;
+   * a stage that starts part-way through (its length's leftover) or a counter running faster than the game's frame.
+   * A stage is its node index, not its slot in the counters array: the game reuses slots for other nodes. */
+  static int logged_slot = -1;
+  static int logged_node = -1;
   static uintptr_t logged_actor;
   if (drown_logged && watched != logged_actor) { /* (a new animal: its first stage logs even if the node is the same) */
     logged_actor = watched;
-    logged = -1;
+    logged_slot = logged_node = -1;
   }
-  if (drown_logged && best != logged) {
-    logged = best;
+  int node = best >= 0 ? in->counters[best].index : -1;
+  if (drown_logged && node != logged_node) {
+    /* How much of the stage it just came out of was left: 0 means it ran its time out, more means the game ended it
+     * early (look for land ends when the turn it does is done, not when its 120 runs out). */
+    if (logged_slot >= 0) {
+      float was_left = 0, was_len = 0;
+      if (counter_read(in, &in->counters[logged_slot], &was_left, &was_len))
+        log_printf("drown: %#lx left node %d with %.0f of %.0f counts, frame %u", /* not menu text */
+                   (unsigned long)watched, logged_node, (double)was_left, (double)was_len,
+                   (unsigned)frame_counter());
+    }
+    logged_slot = best;
+    logged_node = node;
     char state[40];
     float left = 0, len = 0;
     if (best >= 0 && counter_read(in, &in->counters[best], &left, &len)) {
@@ -511,6 +527,8 @@ static void watch_step(void)
       log_printf("drown: %#lx %s: node %d, %.0f of %.0f counts left, %.2f a frame, frame %u", /* not menu text */
                  (unsigned long)watched, state, in->counters[best].index, (double)left, (double)len,
                  (double)per_frame(), (unsigned)frame_counter());
+      if (in->kind == DV_CUCCO && in->counters[best].index == CUCCO_LOOK)
+        log_look_turn(watched);
     } else {
       log_printf("drown: %#lx idle, frame %u", (unsigned long)watched, (unsigned)frame_counter()); /* not menu text */
     }
@@ -566,6 +584,192 @@ static int stage(const info_t *in, int index, bool running, float sunk)
       if ((index == HORSE_FADE_IN || index == HORSE_GONE) && since < FINDING + SHOW_BACK)
         return ST_BACK;
       return ST_NONE;
+  }
+}
+
+/* A node class names itself in the vtable's last slots (`SelectorGenericLoopChildSwitcher` and the like): slot 62
+ * returns the name's string. Read it without calling the game: the getter is `adrp x0, page; add x0, x0, #off; ret`,
+ * so its two immediates give the string's address outright. False when the code isn't that shape. */
+static bool node_name(uintptr_t vtable, char *buf, int len)
+{
+  uintptr_t fn = sys_ptr(vtable + 0x1f0);
+  if (fn < z64hd_main || !sys_mapped(fn, 16, SYS_PERM_X | SYS_PERM_R))
+    return false;
+  const uint32_t *code = (const uint32_t *)fn;
+  uintptr_t page = 0, addr = 0;
+  for (int i = 0; i < 4; i++) {
+    uint32_t ins = code[i];
+    if ((ins & 0x9f000000u) == 0x90000000u) { /* adrp xD, page */
+      int64_t imm = ((int64_t)(ins >> 5 & 0x7ffff) << 2) | (ins >> 29 & 3);
+      if (imm & (1 << 20))
+        imm |= ~((int64_t)1 << 21);
+      page = ((uintptr_t)code + i * 4) & ~(uintptr_t)0xfff;
+      page += (uintptr_t)(imm << 12);
+    } else if (page && (ins & 0xff800000u) == 0x91000000u) { /* add xD, xD, #imm12 */
+      addr = page + (ins >> 10 & 0xfff);
+      break;
+    } else if (page && ins == 0xd65f03c0u) { /* ret (nothing added: the page's own start) */
+      addr = page;
+      break;
+    }
+  }
+  if (!addr || !sys_mapped(addr, 1, SYS_PERM_R))
+    return false;
+  const char *str = (const char *)addr;
+  int i = 0;
+  for (; i < len - 1 && i < 48; i++) {
+    char c = str[i];
+    if (c < ' ' || c > '~')
+      break;
+    buf[i] = c;
+  }
+  buf[i] = 0;
+  return i > 0;
+}
+
+/* The module's nodes, made just after its unit: a word whose [node + NODE_UNIT] is the unit and whose first word is a
+ * class vtable in main. */
+static int collect_nodes(uintptr_t unit, uintptr_t *out, int max)
+{
+  int n = 0;
+  size_t span = NODE_SPAN;
+  while (span >= 0x1000 && !sys_mapped(unit, span, SYS_PERM_R))
+    span /= 2;
+  for (uintptr_t w = unit; span >= 0x1000 && w < unit + span && n < max; w += 8) {
+    if (!sys_mapped(w, 0x60, SYS_PERM_R) || sys_ptr(w + NODE_UNIT) != unit)
+      continue;
+    uintptr_t vt = sys_ptr(w);
+    if (vt < z64hd_main || vt > z64hd_main + 0x8000000)
+      continue;
+    bool seen = false;
+    for (int j = 0; j < n && !seen; j++)
+      seen = out[j] == w;
+    if (!seen)
+      out[n++] = w;
+  }
+  return n;
+}
+
+/* The state a drown leaves behind: a module's nodes keep their flags (+0x18), the two words a child leaves at +0x20
+ * once it has run, and its state byte (+0x58). A second drown on the same cucco then walks through its stages at once
+ * (look for land in 2 frames instead of its 120). The first drown of an actor in this session is the reference: that
+ * state is kept here and put back before each later one, so every drown runs the way the first (and the console's)
+ * does. */
+#define FRESH_ACTORS 8
+#define FRESH_NODES 64
+typedef struct {
+  uintptr_t actor, unit;
+  int n;
+  struct {
+    uintptr_t node;
+    uint32_t flags;  /* +0x18 */
+    uint64_t done;   /* +0x20 */
+    uint8_t state;   /* +0x58 */
+  } nodes[FRESH_NODES];
+} fresh_t;
+static fresh_t fresh[FRESH_ACTORS];
+
+void drownview_fresh_state(uintptr_t actor)
+{
+  int kind = DV_NONE;
+  uintptr_t def = 0, back = 0;
+  uintptr_t ctrl = actor ? find_ctrl(actor, &kind, &def, &back) : 0;
+  uintptr_t unit = ctrl ? unit_of(ctrl, def) : 0;
+  if (!unit)
+    return;
+  uintptr_t nodes[FRESH_NODES];
+  int n = collect_nodes(unit, nodes, FRESH_NODES);
+  fresh_t *keep = 0;
+  for (int i = 0; i < FRESH_ACTORS && !keep; i++)
+    if (fresh[i].actor == actor && fresh[i].unit == unit)
+      keep = &fresh[i];
+  if (!keep) { /* (the first drown of this actor: record what its nodes look like now) */
+    for (int i = 0; i < FRESH_ACTORS && !keep; i++)
+      if (!fresh[i].actor)
+        keep = &fresh[i];
+    if (!keep)
+      return;
+    keep->actor = actor, keep->unit = unit, keep->n = 0;
+    for (int i = 0; i < n && keep->n < FRESH_NODES; i++) {
+      uintptr_t node = nodes[i];
+      if (!sys_mapped(node, 0x60, SYS_PERM_R))
+        continue;
+      int k = keep->n++;
+      keep->nodes[k].node = node;
+      keep->nodes[k].flags = *(const uint32_t *)(node + 0x18);
+      keep->nodes[k].done = *(const uint64_t *)(node + 0x20);
+      keep->nodes[k].state = *(const uint8_t *)(node + 0x58);
+    }
+    log_printf("drown: %#lx: its nodes' state kept as the drowns' reference (%d nodes)", /* not menu text */
+               (unsigned long)actor, keep->n);
+    return;
+  }
+  int put = 0;
+  for (int i = 0; i < keep->n; i++) { /* (put the reference state back) */
+    uintptr_t node = keep->nodes[i].node;
+    if (!sys_mapped(node, 0x60, SYS_PERM_R | SYS_PERM_W))
+      continue;
+    *(uint32_t *)(node + 0x18) = keep->nodes[i].flags;
+    *(uint64_t *)(node + 0x20) = keep->nodes[i].done;
+    *(uint8_t *)(node + 0x58) = keep->nodes[i].state;
+    put++;
+  }
+  log_printf("drown: %#lx: its nodes' state put back to the reference one (%d of %d nodes)", /* not menu text */
+             (unsigned long)actor, put, keep->n);
+}
+
+/* the module's nodes, which ones and what they hold: node index, vtable (as an offset from main) and fields, then,
+ * for the one asked for, every word of it and which of its words point at another node (its transitions). A node is a
+ * word whose [node + NODE_UNIT] is the unit. Read-only: for finding what a stage of the drowning checks. */
+void drownview_nodes(uintptr_t actor, int want)
+{
+  int kind = DV_NONE;
+  uintptr_t def = 0, back = 0;
+  uintptr_t ctrl = find_ctrl(actor, &kind, &def, &back);
+  uintptr_t unit = ctrl ? unit_of(ctrl, def) : 0;
+  if (!unit) {
+    log_printf("drownnodes: %#lx: no drowning module to read", (unsigned long)actor); /* not menu text */
+    return;
+  }
+  uintptr_t nodes[64];
+  int n = collect_nodes(unit, nodes, 64);
+  log_printf("drownnodes: %#lx: unit %#lx, %d nodes; counter classes +%#lx (frames) and +%#lx (generic)", /* not */
+             (unsigned long)actor, (unsigned long)unit, n,
+             z64hd_game ? (unsigned long)z64hd_game->frame_counter_node_vtable : 0ul,
+             z64hd_game ? (unsigned long)z64hd_game->generic_counter_node_vtable : 0ul);
+  for (int i = 0; i < n; i++) {
+    const uintptr_t node = nodes[i];
+    const uint16_t index = *(const uint16_t *)(node + NODE_INDEX);
+    char name[48] = "";
+    bool named = node_name(sys_ptr(node), name, sizeof(name));
+    log_printf("drownnodes:  node %u %#lx vt +%#lx, +0x18 %#x, +0x1E %u, +0x58 %u, +0x20 %.2f, %s", /* not menu text */
+               (unsigned)index, (unsigned long)node, (unsigned long)(sys_ptr(node) - z64hd_main),
+               (unsigned)*(const uint32_t *)(node + 0x18), (unsigned)*(const uint8_t *)(node + 0x1E),
+               (unsigned)*(const uint8_t *)(node + 0x58), (double)*(const float *)(node + 0x20),
+               named ? name : "?");
+  }
+  for (int i = 0; i < n; i++) {
+    const uintptr_t node = nodes[i];
+    if (*(const uint16_t *)(node + NODE_INDEX) != want)
+      continue;
+    for (int k = 0; k < 0x60; k += 8) {
+      uintptr_t v = sys_ptr(node + k);
+      int to = -1;
+      for (int j = 0; j < n; j++)
+        if (nodes[j] == v)
+          to = (int)*(const uint16_t *)(nodes[j] + NODE_INDEX);
+      if (to >= 0)
+        log_printf("drownnodes:  node %u +0x%02x %#018lx -> node %d", (unsigned)want, (unsigned)k, /* not menu text */
+                   (unsigned long)v, to);
+      else if (sys_mapped(v, 0x40, SYS_PERM_R)) { /* (an object it points at: its class, so the code that decides it) */
+        uintptr_t vt = sys_ptr(v);
+        log_printf("drownnodes:  node %u +0x%02x %#018lx -> %#lx vt +%#lx, %#018lx %#018lx", (unsigned)want, /* not */
+                   (unsigned)k, (unsigned long)v, (unsigned long)v,
+                   vt >= z64hd_main ? (unsigned long)(vt - z64hd_main) : (unsigned long)vt,
+                   (unsigned long)sys_ptr(v + 8), (unsigned long)sys_ptr(v + 0x10));
+      } else
+        log_printf("drownnodes:  node %u +0x%02x %#018lx", (unsigned)want, (unsigned)k, (unsigned long)v); /* not */
+    }
   }
 }
 
@@ -763,6 +967,31 @@ static bool blackboard_vec3(uintptr_t actor, const char *name, float out[3])
   memcpy(out, (const void *)at, 12);
   return finite3(out);
 }
+
+/* How far a cucco must turn at the start of a drown's looking for land: the actor's forward against WarpPos minus its
+ * own position, y ignored (the engine's ExecuteASSetDirectionAngleToTarget, FUN_026209d0: atan2 of the cross and the
+ * dot, negated when delta.x * f.z < f.x * delta.z). Logged with that stage so the turn's speed shows in the frames. */
+static void log_look_turn(uintptr_t actor)
+{
+  actor_read_t ar;
+  float warp[3];
+  if (!actor_read(actor, &ar) || !blackboard_vec3(actor, "WarpPos", warp))
+    return;
+  const volatile float *m = (const volatile float *)(actor + 0x328); /* its 3 by 4 rotation matrix */
+  float fx = m[2], fz = m[10];                                      /* its forward: the matrix's z column */
+  float dx = warp[0] - ar.pos[0], dz = warp[2] - ar.pos[2];
+  if ((fx == 0 && fz == 0) || (dx == 0 && dz == 0))
+    return;
+  /* (atan2 of the cross and the dot is the same with both vectors normalized, which is all the game's are used for) */
+  float dot = fx * dx + fz * dz, cross = fz * dx - fx * dz;
+  float turn = atan2f(cross < 0 ? -cross : cross, dot) * 57.29578f;
+  if (dx * fz < fx * dz)
+    turn = -turn;
+  log_printf("drown: %#lx looking for land: turn %.1f from %.2f %.2f %.2f to WarpPos %.2f %.2f %.2f", /* not */
+             (unsigned long)actor, (double)turn, (double)ar.pos[0], (double)ar.pos[1], (double)ar.pos[2],
+             (double)warp[0], (double)warp[1], (double)warp[2]);
+}
+
 
 bool drownview_set_warp(uintptr_t actor, const float p[3])
 {
@@ -999,6 +1228,10 @@ void drownview_dump(uintptr_t actor)
   home_of(actor, home);
   bool has_warp = blackboard_vec3(actor, "WarpPos", warp);
   int at = drownview_respawn(actor, p);
+  uintptr_t comps = sys_ptr(actor + 0x270), as = comps ? sys_ptr(comps + 0x40) : 0;
+  log_printf("aidump: %#lx: the AS component %#lx of class +%#lx (its slot 0x80 turns the actor)", /* not menu text */
+             (unsigned long)actor, (unsigned long)as,
+             (unsigned long)(as && sys_ptr(as) >= z64hd_main ? sys_ptr(as) - z64hd_main : 0));
   log_printf("aidump: %#lx: kind %d, ctrl %#lx, unit %#lx, back %#lx, %d counters; home %.2f %.2f %.2f, WarpPos %s "
              "%.2f %.2f %.2f, respawn %d at %.2f %.2f %.2f", /* not menu text */
              (unsigned long)actor, in ? in->kind : -1, (unsigned long)(in ? in->ctrl : 0),

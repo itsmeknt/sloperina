@@ -1252,6 +1252,7 @@ static void run_forcedrown(char *args)
            a.name ? a.name : "that actor");
     return;
   }
+  drownview_fresh_state(actor); /* (from the state a cucco that has never drowned has, so a repeat drown runs the same) */
   int via = 0;
   int rc = memfile_cucco_drown(actor, &via, tick);
   if (rc != 0) {
@@ -2262,6 +2263,24 @@ static void run_line(char *line, bool held)
     for (int i = 0; i < n; i++)
       drownview_dump(found[i]);
     result(n > 0, "aidump: %d of %s to the log", n, name);
+  } else if (same(verb, "drownnodes")) { /* drownnodes <actor or hex> [node index]: its drowning module's nodes */
+    uintptr_t found[8];
+    char *name = take_word(&args);
+    uintptr_t one = (uintptr_t)parse_hex(name);
+    actor_read_t read;
+    int n = 0;
+    if (one && actor_read(one, &read)) /* (one actor by address: several share a name, and they differ) */
+      found[n++] = one;
+    else if (*name)
+      n = actors_named(name, found, 8);
+    int want = 125;
+    if (*args && (!parse_int(args, &want) || want < 0))
+      result(false, "drownnodes: an actor, then the node index (125 unless said)");
+    else {
+      for (int i = 0; i < n; i++)
+        drownview_nodes(found[i], want);
+      result(n > 0, "drownnodes: %d of %s, node %d, to the log", n, name, want);
+    }
   } else if (same(verb, "drown")) {
     run_drown(args);
   } else if (same(verb, "attention")) {
