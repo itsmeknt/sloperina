@@ -1237,34 +1237,51 @@ static void run_drown(char *args)
  * marked as in water and left that way; with no word, the game's own InterruptSeq update enters the drown on the next
  * frame (the way it does in water), and "tick" runs the memfile restore's recipe instead (the arm and one AI update
  * now: FINDINGS 9.47) if that doesn't take. A cucco Link is holding drowns in his hands, its WarpPos frozen meanwhile. */
-static void run_forcedrown(char *args)
+/* A hex number, with or without 0x, of up to 16 digits */
+static bool parse_hex64(const char *s, uint64_t *out)
 {
-  char *name = take_word(&args);
-  actor_read_t a;
-  uintptr_t actor = (uintptr_t)parse_hex(name);
-  if (!actor || !actor_read(actor, &a)) {
-    result(false, "forcedrown: <hex actor>");
+  if (s[0] == '0' && lowercase(s[1]) == 'x')
+    s += 2;
+  uint64_t value = 0;
+  int digits = 0;
+  for (; *s; s++, digits++) {
+    char c = lowercase(*s);
+    int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+    if (d < 0 || digits == 16)
+      return false;
+    value = value * 16 + (uint64_t)d;
+  }
+  *out = value;
+  return digits > 0;
+}
+
+/* "forcedrown <0xactor> [frames]" / "forcedrown off": the patch's drowning stub on for that actor (drownview_force):
+ * its "is it drowning" check says yes for that many frames (60 unless said), then off again */
+static void run_force_drown(char *args)
+{
+  char *word = take_word(&args);
+  if (!drownview_force_available()) {
+    result(false, "forcedrown: not in this patch or game version (needs patch 8, game 1.1.1)");
     return;
   }
-  bool tick = same(take_word(&args), "tick");
-  if (drownview_kind(actor) != DV_CUCCO) {
-    result(false, "forcedrown: %s isn't a cucco (its drowning is the one this starts)",
-           a.name ? a.name : "that actor");
+  if (same(word, "off")) {
+    drownview_force(0, 0);
+    result(true, "forcedrown off");
     return;
   }
-  drownview_fresh_state(actor); /* (from the state a cucco that has never drowned has, so a repeat drown runs the same) */
-  int via = 0;
-  int rc = memfile_cucco_drown(actor, &via, tick);
-  if (rc != 0) {
-    result(false, "forcedrown: the game wouldn't start it (rc %d, via %d)", rc, via);
+  uint64_t actor = 0;
+  int32_t frames = 60;
+  char *count = take_word(&args);
+  if (!parse_hex64(word, &actor) || !actor || (*count && (!parse_int(count, &frames) || frames < 1))) {
+    result(false, "forcedrown: an actor's hex address, then frames (60 unless said); or off");
     return;
   }
-  drownview_watch(actor);
-  drown_logged = true; /* (its stages, to the log, so a drown that runs too fast shows where) */
-  char state[40];
-  drownview_text(DW_STATE, state, sizeof(state));
-  result(true, "forcedrown: %s %#lx drowning (%s); drown state %s", a.name ? a.name : "?",
-         (unsigned long)actor, tick ? "ticked" : "the game's own entry", state);
+  if (drownview_kind((uintptr_t)actor) == DV_NONE) {
+    result(false, "forcedrown: %#llx doesn't drown (not a cucco, dog or horse)", (unsigned long long)actor);
+    return;
+  }
+  drownview_force((uintptr_t)actor, frames);
+  result(true, "forcedrown %#llx for %d frames", (unsigned long long)actor, (int)frames);
 }
 
 static void run_actors(const char *args)
@@ -2251,7 +2268,7 @@ static void run_line(char *line, bool held)
   } else if (same(verb, "poke")) {
     run_poke(args);
   } else if (same(verb, "forcedrown")) {
-    run_forcedrown(args);
+    run_force_drown(args);
   } else if (same(verb, "peek")) {
     run_peek(args);
   } else if (same(verb, "doortimer")) {

@@ -16,6 +16,21 @@ static inline bool drownview_has(uintptr_t actor) { return drownview_kind(actor)
  * home, a horse where it last landed (if that spot's safe, else the nearest safe one, found when it drowns) */
 enum { DV_AT_NONE, DV_AT_HOME, DV_AT_WARP, DV_AT_LANDING, DV_AT_SAFE_SPOT /* none to show: not landed yet */ };
 int drownview_respawn(uintptr_t actor, float out[3]);
+/* the patch's drowning stub (z64hd.h drown_check, patch 8): while an actor is set, its "is it drowning" check says
+ * yes, so its interrupt picker starts its drowning (InterruptDrown) as if it were in deep water, wherever it is.
+ * Set for that many game frames (drownview_frame counts them), then cleared; actor 0 clears it at once. Available
+ * where the build has the stub (1.1.1). drownview_force_left: the frames it still lasts (0: off) */
+bool drownview_force_available(void);
+void drownview_force(uintptr_t actor, int32_t frames);
+int32_t drownview_force_left(void);
+/* a cucco's jump timeout while drowning: how long it waits to land after each jump out of the water before going on
+ * (the game's 600 frames, 10 s; a held cucco waits it out at "jump 1 of 3"). Written into the cuccos' loaded drowning
+ * module whenever one is looked up here (its drown watch, forcedrown); drownview_jump_apply writes a new value
+ * at once. 60 frames a second */
+#define DROWNVIEW_JUMP_FRAMES 120
+#define DROWNVIEW_JUMP_GAME   600
+extern int32_t drownview_jump_frames;
+void drownview_jump_apply(void);
 /* a cucco's respawn point (its blackboard's WarpPos) set: where it comes back after drowning until the game sets it
  * again (as it lands, or is carried, on safe ground); false if it isn't a cucco or its blackboard isn't found */
 bool drownview_set_warp(uintptr_t actor, const float p[3]);

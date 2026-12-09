@@ -39,7 +39,7 @@ static const struct z64hd_build z64hd_builds[] = {
     .build_id = "33FA6C2C23848282A77E8B88A0A93F4887C55920",
     .revision = 65536,
     /* the base game's item event returns from AddPouch without the separate notification */
-    .absent = "pouch_notify pouch_notify_ptr",
+    .absent = "pouch_notify pouch_notify_ptr drown_check drown_slot",
     .nnmain = 0x11C1FB0,
     .mod0 = 0x3BE705C,
     .cave_start = 0x3BE6A00,
@@ -313,6 +313,8 @@ static const struct z64hd_build z64hd_builds[] = {
     .caption_mgr_ptr = 0x4E78E38,
     .caption_empty = 0xBB0010,
     .abyss_check = 0x82C510,
+    .drown_check = 0xAD9C30, /* FUN_7100ad9c30: starts with pacibsp, called only from the interrupt picker */
+    .drown_slot = 0x4E9A4E8, /* past MOD0's bss end, two words after the lock slot: 0 in game, nothing refers to it */
     .trail_site = 0x18DF5EC, /* stp d4, d3, [x26, #0x10] (0x6D010F44) */
     .trail_slot = 0x4E9A4E0, /* past the bss end MOD0 declares (0x4E9A4C8), after the hook and lock slots */
     .caption_request = 0xF6DA40,

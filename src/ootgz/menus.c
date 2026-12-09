@@ -48,6 +48,7 @@
 #include "lang.h"
 #include "sys.h"
 #include "divetest.h"
+#include "drownview.h" /* the jump timeout */
 #include "cuccotest.h"
 #include "warp.h"
 #include "watches.h"
@@ -4738,6 +4739,15 @@ static void build_flaglog(void)
   m_flaglog.footer = 3;
 }
 
+static int32_t get_jump_frames(menu_item_t *it) { return drownview_jump_frames; }
+static void set_jump_frames(menu_item_t *it, int32_t v)
+{
+  drownview_jump_frames = v;
+  drownview_jump_apply();
+}
+static int32_t max_jump_frames(menu_item_t *it) { return 9999; }
+static void fill_jump_frames(menu_item_t *it) { set_jump_frames(it, DROWNVIEW_JUMP_GAME); }
+
 static void act_dive_test(menu_item_t *it)
 {
   divetest_toggle((int)it->data);
@@ -5131,7 +5141,7 @@ static void build_debug(void)
   menu_add_return(&m_debug);
   memview_build(&m_watches);
 
-  menu_init(&m_tests, "tests", 7);
+  menu_init(&m_tests, "tests", 8);
   menu_add_heading(&m_tests, "dive tests");
   menu_item_t *dive = menu_add_action(&m_tests, "from heights", act_dive_test, DIVETEST_HEIGHTS);
   if (dive) {
@@ -5156,6 +5166,13 @@ static void build_debug(void)
     ledge->hint = "on: the test takes him to Kakariko's well's ledge, facing the water, first; off: it starts where "
                   "he stands (put him at the edge facing the water)";
     ledge->log_label = "cucco test, move Link to the ledge:";
+  }
+  menu_item_t *jump = menu_add_number(&m_tests, "jump timeout", get_jump_frames, set_jump_frames, max_jump_frames,
+                                      fill_jump_frames, 0);
+  if (jump) {
+    jump->num_min = 1;
+    jump->hint = "how long a drowning cucco waits to land after each jump (60 a second): a held one waits it out at "
+                 "jump 1 of 3 before it fades out. 120 here; L: the game's 600";
   }
   menu_add_return(&m_tests);
 

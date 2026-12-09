@@ -208,6 +208,36 @@ static uintptr_t find_ctrl(uintptr_t actor, int *kind, uintptr_t *def, uintptr_t
   return 0;
 }
 
+/* the cucco's jump timeout (drownview_jump_frames): node [77] of Kokko.action.interruptdrown.module, the frame counter
+ * after each of its 3 jumps out of the water that waits for it to land, "CountFrames" (600: 10 s). A cucco held in
+ * Link's hands never lands, so its drowning waits that long at "jump 1 of 3" before it fades out. The game reads it
+ * from the loaded file each time (checked in game), shared by every cucco. Its float is at JUMP_AT in the file;
+ * the counters before and after it ([35] 30, [125] 120) make sure it's that file. */
+#define JUMP_AT    0x900C
+#define JUMP_PREV  0x8FF4
+#define JUMP_NEXT  0x903C
+int32_t drownview_jump_frames = DROWNVIEW_JUMP_FRAMES;
+static uintptr_t jump_file; /* the cucco's module file it was last written to */
+
+static bool jump_write(uintptr_t file)
+{
+  if (!file || (file & 3) || !sys_mapped(file + JUMP_PREV, JUMP_NEXT - JUMP_PREV + 4, SYS_PERM_R | SYS_PERM_W))
+    return false;
+  if (*(const float *)(file + JUMP_PREV) != 30.0f || *(const float *)(file + JUMP_NEXT) != 120.0f)
+    return false;
+  float v = (float)drownview_jump_frames;
+  if (*(volatile float *)(file + JUMP_AT) != v)
+    *(volatile float *)(file + JUMP_AT) = v;
+  jump_file = file;
+  return true;
+}
+
+void drownview_jump_apply(void)
+{
+  if (jump_file && !jump_write(jump_file))
+    jump_file = 0; /* gone (a map change): written again when a cucco is next looked up */
+}
+
 static info_t *info_of(uintptr_t actor)
 {
   if (!actor)
@@ -231,6 +261,8 @@ static info_t *info_of(uintptr_t actor)
   in->at = now;
   uintptr_t def = 0, back = 0;
   in->ctrl = find_ctrl(actor, &in->kind, &def, &back);
+  if (in->kind == DV_CUCCO)
+    jump_write(sys_ptr(def + 0x10)); /* its jump timeout */
   if (in->kind != DV_NONE) {
     in->unit = unit_of(in->ctrl, def);
     in->back_unit = unit_of(in->ctrl, back);
@@ -1091,9 +1123,30 @@ bool drownview_active(void)
   return false;
 }
 
+bool drownview_force_available(void)
+{
+  return z64hd_game && z64hd_game->drown_check && z64hd_game->drown_slot;
+}
+
+static int32_t force_left; /* frames the forced drowning still lasts */
+
+void drownview_force(uintptr_t actor, int32_t frames)
+{
+  if (!drownview_force_available())
+    return;
+  if (!actor || frames < 1)
+    actor = 0, frames = 0;
+  *(volatile uint64_t *)MAIN(z64hd_game->drown_slot) = actor;
+  force_left = frames;
+}
+
+int32_t drownview_force_left(void) { return force_left; }
+
 void drownview_frame(void)
 {
   now++;
+  if (force_left > 0 && --force_left == 0)
+    drownview_force(0, 0); /* its frames are over */
   static bool was_loading;
   bool loading = memfile_loading();
   bool in_load = loading || was_loading;

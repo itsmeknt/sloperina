@@ -96,7 +96,7 @@
  *                              debugging: a drowning module's nodes to the log (index, vtable, fields) and, for the node
  *                              given (125 unless said: a cucco's looking for land), its words and which point at another
  *                              node (its transitions)
- *   forcedrown <hex actor> [tick]
+ *   forcedrown <hex actor> [frames] | forcedrown off
  *                              debugging: a cucco's own drowning started where it is, moving nothing; its water contact
  *                              marked and the game's own update left to enter it (tick: the memfile restore's arm and
  *                              AI update at once, FINDINGS 9.47); a cucco Link holds drowns in his hands

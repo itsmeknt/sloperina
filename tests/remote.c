@@ -276,6 +276,12 @@ void drownview_nodes(uintptr_t actor, int want) { (void)actor; nodes_wanted = wa
 void drownview_toggle(uintptr_t actor) { (void)actor; }
 static int test_drown_kind; /* what drownview_kind says: 0 nothing drowns, 1 a cucco */
 int drownview_kind(uintptr_t actor) { (void)actor; return test_drown_kind; }
+/* the patch's drowning stub, which forcedrown drives (drownview_force) */
+static uintptr_t forced_actor;
+static int32_t forced_frames;
+bool drownview_force_available(void) { return true; }
+void drownview_force(uintptr_t actor, int32_t frames) { forced_actor = actor; forced_frames = frames; }
+int32_t drownview_force_left(void) { return forced_frames; }
 int interactview_door_is_open(uintptr_t door) { return (void)door, -1; }
 float interactview_door_angle(uintptr_t door) { return (void)door, -1; }
 void menu_goto(menu_t *m) { menu_current = m; }
@@ -989,24 +995,24 @@ int main(void)
     assert(cell == 1234);   /* (nothing of the bad ones got written) */
   }
 
-  /* forcedrown: a cucco's own drowning started where it is, moving nothing (the game's InterruptDrown, one AI tick) */
+  /* forcedrown: the patch's drowning stub for that actor, for N frames (60 unless said), or off */
   test_drown_kind = 1;   /* (a cucco) */
-  run_script("forcedrown 0x1000\nforcedrown\nforcedrown 0x1000 x\n");
-  out_has(" 1 ok forcedrown: made 0x1000 drowning (the game's own entry); drown state -\n");
-  assert(!drowned_ticked);
-  assert(drowning_actor == 0x1000);
-  out_has(" 2 err forcedrown: <hex actor>\n");
-  test_drown_kind = 2;   /* (a dog: this recipe is the cucco's) */
   run_script("forcedrown 0x1000\n");
-  out_has(" 1 err forcedrown: made isn't a cucco (its drowning is the one this starts)\n");
+  out_has(" 1 ok forcedrown 0x1000 for 60 frames\n");
+  assert(forced_actor == 0x1000 && forced_frames == 60);
+  run_script("forcedrown 0x1000 15\n");
+  out_has(" 1 ok forcedrown 0x1000 for 15 frames\n");
+  assert(forced_frames == 15);
+  run_script("forcedrown off\n");
+  out_has(" 1 ok forcedrown off\n");
+  assert(forced_actor == 0 && forced_frames == 0);
+  run_script("forcedrown\nforcedrown 0x1000 x\n");
+  out_has(" 1 err forcedrown: an actor's hex address, then frames (60 unless said); or off\n");
+  out_has(" 2 err forcedrown: an actor's hex address, then frames (60 unless said); or off\n");
+  test_drown_kind = 0;   /* (nothing drowns) */
+  run_script("forcedrown 0x1000\n");
+  out_has(" 1 err forcedrown: 0x1000 doesn't drown (not a cucco, dog or horse)\n");
   test_drown_kind = 1;
-  run_script("forcedrown 0x1000 tick\n");
-  out_has(" 1 ok forcedrown: made 0x1000 drowning (ticked); drown state -\n");
-  assert(drowned_ticked);
-  drown_refused = 3;
-  run_script("forcedrown 0x1000\n");
-  out_has(" 1 err forcedrown: the game wouldn't start it (rc 3, via 1)\n");
-  drown_refused = 0;
 
   /* flag: read a Bool, set it, by name or hash; no such field; bad hash or value */
   run_script("flag Market_A\nflag Market_A 1\nflag 0x39d7877d\nflag 0x39d7877d 0\nflag Other\nflag 0xZZ\n"

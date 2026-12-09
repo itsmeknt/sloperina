@@ -76,6 +76,12 @@ static uint32_t insn_cbz_x(int rt, uint32_t from, uint32_t to)
 
 static uint32_t insn_br(int rn) { return 0xD61F0000u | (uint32_t)rn << 5; }
 
+/* b.cond to: a 19-bit word offset */
+static uint32_t insn_bcond(uint32_t cond, uint32_t from, uint32_t to)
+{
+  return 0x54000000u | (((uint32_t)((int32_t)(to - from) >> 2) & 0x7FFFF) << 5) | (cond & 15);
+}
+
 static uint32_t insn_tbnz(int rt, uint32_t bit, uint32_t from, uint32_t to)
 {
   return 0x37000000u | (bit & 31) << 19 | (((uint32_t)((int32_t)(to - from) >> 2)) & 0x3FFFu) << 5 |
@@ -379,6 +385,37 @@ int main(int argc, char **argv)
     uint8_t branch[4];
     put_le32(branch, insn_b(build->trail_site, a));
     write_record(f, build->trail_site, branch, sizeof(branch));
+  }
+  if (build->drown_check) {
+    /* the drowning check's stub: returns true at once when the actor it checks ([x0]) is the one in [drown_slot], else
+     * runs the first instruction (pacibsp) and goes on. x16 and x17 are free at a function's entry (IP0, IP1) */
+    uint32_t site_at = build->drown_check;
+    uint32_t a = build->cave_start + OOTGZ_DROWN_OFF;
+    uint32_t drown_code[10] = {
+      insn_adrp(X16, a, build->drown_slot),
+      insn_ldr_x(X16, X16, build->drown_slot & 0xFFF),
+      insn_cbz_x(X16, a + 8, a + 32),   /* no actor: the original */
+      0xF9400011u,                      /* ldr x17, [x0]: the actor it checks */
+      0xEB11021Fu,                      /* cmp x16, x17 */
+      insn_bcond(1u /* ne */, a + 20, a + 32),
+      0x52800020u,                      /* mov w0, #1: that actor drowns (before anything: LR not signed yet) */
+      RET,
+      PACIBSP,                          /* the original first instruction */
+      insn_b(a + 36, site_at + 4),
+    };
+    if (a < no_void_at + NO_VOID_SIZE || a + sizeof(drown_code) > build->cave_end ||
+        (build->drown_slot & 7) || !build->drown_slot) {
+      fprintf(stderr, "no room for the drowning stub, or no drowning slot, for %s\n", build->version);
+      fclose(f);
+      return 1;
+    }
+    uint8_t bytes[sizeof(drown_code)];
+    for (int k = 0; k < 10; k++)
+      put_le32(bytes + 4 * k, drown_code[k]);
+    write_record(f, a, bytes, sizeof(bytes));
+    uint8_t branch[4];
+    put_le32(branch, insn_b(site_at, a));
+    write_record(f, site_at, branch, sizeof(branch));
   }
   fwrite("EEOF", 1, 4, f);
   if (fclose(f) != 0) {
