@@ -29,6 +29,9 @@
 #include "lang.h"
 #include "enemyhp.h"
 #include "flaglog.h"
+#include "recordgate.h"
+#include "memring.h"
+#include "replayplace.h"
 #include "savebackup.h"
 #include "overlayui.h"
 #include "divetest.h"
@@ -246,6 +249,7 @@ static bool menu_controls(void)
     menu_back();
   else if (menu_current) {
     watches_sync();
+    replay_sync(); /* debug > replay > snapshots: the slots that have been taken */
     menu_input();
   } else
     return false;
@@ -552,6 +556,7 @@ static void frame(void)
   airwall_frame(overlays_on_gpu);
   enemyhp_frame(overlays_on_gpu);
   menus_research_frame();
+  recordgate_frame(menu_current != 0, fa_paused); /* is the world live? (the watch log's and the snapshots' gate) */
   watches_frame(menu_current != 0);
   bool controls_taken = menu_current != 0 || placer_active || freecam_on; /* the menu's, the placer's, the camera's */
   levitate_frame(controls_taken);
@@ -573,6 +578,8 @@ static void frame(void)
   gamepatch_frame(); /* beta: the search for copies of switched game files (gamepatch.h) */
   memfile_binds_frame(controls_taken);
   memfile_frame(); /* a memfile save/load: after the warp, Link moved the following frames */
+  memring_frame(); /* the snapshot ring: a memfile every 15 s of play (memring.h) */
+  replay_place_frame(); /* "put Link back where this row had him": its retries (replayplace.h) */
   gfx_hud_hidden = hud_hidden();
   tools_hide_panels();
   gfx_frame();

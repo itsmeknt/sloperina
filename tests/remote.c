@@ -41,6 +41,17 @@ bool gd_poke_int(uint32_t hash, int32_t value) { return false; }
 static const char *test_screen = "None";
 const char *gd_menu_screen_name(void) { return test_screen; }
 const char *warp_state(void) { return ""; }
+/* watchlog.c and memring.c aren't built here: their switches' state, as the remote verbs read it */
+bool watchlog_enabled;
+void watchlog_status(char *buf, int len) { snprintf(buf, len, "watch log: %s", watchlog_enabled ? "on" : "off"); }
+bool memring_enabled;
+void memring_status(char *buf, int len) { snprintf(buf, len, "snapshots: %s", memring_enabled ? "on" : "off"); }
+/* menus.c's replay_report isn't built here either: two lines, as it would say them */
+int replay_report(char *out, int len)
+{
+  snprintf(out, len, "watch log: %s\nsnapshots: %s", watchlog_enabled ? "on" : "off", memring_enabled ? "on" : "off");
+  return 2;
+}
 bool warp_request_event(const char *name) { return (void)name, false; }
 bool warp_request_event_from(const char *name, const float transform[12], uintptr_t actor) { return (void)name, (void)transform, (void)actor, false; }
 /* Link's actor and the player object, as status and trace read them at 1.1.1's offsets (z64hd.h): his velocity at
@@ -81,6 +92,16 @@ bool js_height_address(uintptr_t *addr)
   *addr = (uintptr_t)player_mem + 0x18E8;
   return true;
 }
+/* place.c (the verb's place, and the client's loop) is compiled for real: these are the pieces of the game it asks
+ * for, on top of position_set/position_load/link_drawn_pos below. The facing is the one a place asked for, so a place
+ * reads back on the spot it was given. */
+static double placed_facing; /* what the last place asked for, which watches_facing_degrees reports back */
+bool watches_facing_degrees(float *degrees)
+{
+  *degrees = (float)placed_facing;
+  return true;
+}
+
 /* load position's side: whether Link's record is known, and where a place put the saved position */
 static link_record_status_t record = REC_READY;
 static int position_loads;
@@ -98,6 +119,7 @@ void position_load(void)
 void position_set(double x, double y, double z, double facing)
 {
   placed[0] = x, placed[1] = y, placed[2] = z, placed[3] = facing;
+  placed_facing = facing;
 }
 static actor_near_t actors_there[3] = { { .name = "Npc_Kokiri", .distance = 2.5f, .actor = 0x2140a0, .pos = { 1.5f, 2, -0.5f } },
                                         { .name = "Obj_Sign", .distance = 4.25f, .actor = 0x2140b0, .pos = { 5.75f, 2, -3 } },
@@ -454,6 +476,26 @@ int main(void)
   out_has(" 1 ok screen=None wheel=closed dialog=closed msg=- event=- frame=");
   out_has(" map=KokiriForest link=yes x=1.500 y=2.000 z=-3.000 facing=90.0 vy=0.000 hs=0.000 hand=0 zr=0 lock=0 "
           "ground=0 act=-1 wpn=-1 held=0 menu=0 game_paused=0 warp=-\n");
+
+  /* watchlog / snapshots: debug > replay's switches, on, off, or their state */
+  out_size = 0;
+  out_file[0] = 0;
+  run_script("watchlog\nsnapshots\nwatchlog on\nsnapshots on\nwatchlog\nsnapshots\nwatchlog maybe\n");
+  assert(watchlog_enabled && memring_enabled);
+  out_has(" 1 ok watch log: off\n");
+  out_has(" 2 ok snapshots: off\n");
+  out_has(" 5 ok watch log: on\n");
+  out_has(" 6 ok snapshots: on\n");
+  out_has(" 7 err watchlog: on, off, or nothing for its state\n");
+  /* replay: the whole recorder state (menus.c's replay_report is stubbed above) */
+  out_size = 0;
+  out_file[0] = 0;
+  run_script("replay\n");
+  out_has(" 1 ok replay: watch log: on\n");
+  out_has(" 1 ok replay: snapshots: on\n");
+  out_has(" 1 ok replay: 2 lines\n");
+  assert(watchlog_enabled); /* a word that isn't on or off leaves the switch alone */
+  watchlog_enabled = memring_enabled = false;
 
   /* pause, step and run, as frame advance takes them (ootgz.c), with input and a fire for the frames let through */
   out_size = 0;

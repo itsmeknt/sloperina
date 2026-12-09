@@ -2,6 +2,8 @@
 
 #include <float.h>
 
+#include "watchlog.h"
+
 #include "airwall.h"
 #include "cct.h"
 #include "gamedata.h"
@@ -314,7 +316,7 @@ static void input_display_frame(bool menu_open, bool shown)
  * jumpslash launch is said to depend on it (Link must be below it). */
 #define LINK_PLAYER_PTR 0x270
 #define PLAYER_PTR 0x358
-#define PLAYER_JS_HEIGHT 0x18E8
+/* PLAYER_JS_HEIGHT (0x18E8) is in watches.h: watchlog.c reads the player object from the same address */
 
 /* the camera (link.h): position, then look-at, 3 floats each */
 #define CAMERA_POS 0x38
@@ -415,6 +417,33 @@ static bool link_motion(float *facing_cos, float *facing_sin, float velocity[3])
   return true;
 }
 
+/* the values the speed and facing watches show, for watchlog.c */
+bool watches_measured_speed(float *speed)
+{
+  if (!motion_known)
+    return false;
+  *speed = (float)motion_speed;
+  return true;
+}
+
+bool watches_y_speed(float *speed)
+{
+  float facing_cos, facing_sin, velocity[3];
+  if (!link_motion(&facing_cos, &facing_sin, velocity))
+    return false;
+  *speed = velocity[1];
+  return true;
+}
+
+bool watches_facing_degrees(float *degrees)
+{
+  float facing_cos, facing_sin, velocity[3];
+  if (!link_motion(&facing_cos, &facing_sin, velocity))
+    return false;
+  *degrees = direction_degrees(facing_sin, facing_cos);
+  return true;
+}
+
 /* where the JS Height float is, or 0 (the wrench, and its reset) */
 static uintptr_t js_height_addr(void)
 {
@@ -431,7 +460,9 @@ bool js_height_reset(void)
   return true;
 }
 
-static bool camera_look(float pos[3], float at[3])
+/* The render camera's own eye and look-at (watches.h). The atlas's camera overlay reads them too, which is why the
+ * name says they are the camera *watch*'s points, not this file's own. */
+bool watches_camera_look(float pos[3], float at[3])
 {
   uintptr_t cam = camera();
   if (!cam || !sys_mapped(cam + CAMERA_POS, CAMERA_AT + 12 - CAMERA_POS, SYS_PERM_R))
@@ -440,6 +471,20 @@ static bool camera_look(float pos[3], float at[3])
     pos[i] = ((float *)(cam + CAMERA_POS))[i];
     at[i] = ((float *)(cam + CAMERA_AT))[i];
   }
+  return true;
+}
+
+bool watches_camera(float *angle_deg, float *pitch_deg, float *distance)
+{
+  float pos[3], at[3];
+  vec3f_t link;
+  if (!watches_camera_look(pos, at) || !link_drawn_pos(&link))
+    return false;
+  *angle_deg = direction_degrees(at[0] - pos[0], at[2] - pos[2]);
+  float rise = at[1] - pos[1], run = hypotf(at[0] - pos[0], at[2] - pos[2]);
+  *pitch_deg = atan2f(rise, run) * DEGREES_PER_RADIAN;
+  float dx = pos[0] - link.x, dy = pos[1] - link.y, dz = pos[2] - link.z;
+  *distance = sqrtf(dx * dx + dy * dy + dz * dz);
   return true;
 }
 
@@ -651,18 +696,18 @@ void watch_text(watch_t watch, char *buf, int len)
         float_text(velocity[1], type, buf, len);
       break;
     case W_CAMERA_ANGLE:
-      if (camera_look(cam_pos, cam_at))
+      if (watches_camera_look(cam_pos, cam_at))
         angle_text(direction_degrees(cam_at[0] - cam_pos[0], cam_at[2] - cam_pos[2]), type, buf, len);
       break;
     case W_CAMERA_PITCH:
-      if (camera_look(cam_pos, cam_at)) {
+      if (watches_camera_look(cam_pos, cam_at)) {
         float rise = cam_at[1] - cam_pos[1];
         float run = hypotf(cam_at[0] - cam_pos[0], cam_at[2] - cam_pos[2]);
         angle_text(atan2f(rise, run) * DEGREES_PER_RADIAN, type, buf, len);
       }
       break;
     case W_CAMERA_DIST:
-      if (camera_look(cam_pos, cam_at) && link_drawn_pos(&pos)) {
+      if (watches_camera_look(cam_pos, cam_at) && link_drawn_pos(&pos)) {
         float dx = cam_pos[0] - pos.x;
         float dy = cam_pos[1] - pos.y;
         float dz = cam_pos[2] - pos.z;
@@ -1162,6 +1207,7 @@ void watches_frame(bool menu_open)
   }
   if (!menu_open)
     command_input();
+  watchlog_frame(); /* the watch log: what the box shows now, and what changed (watchlog.h) */
   bool shown = moving_watches || (placing && watches_shown);
   if ((menu_open && !shown) || (!watches_shown && !shown))
     return;

@@ -164,6 +164,54 @@ static void file_pending_add(const char *text, size_t len)
   file_lock_release();
 }
 
+/* --- the console's clock (for the replay tab's folder names and rows) ---------------------------- */
+
+typedef struct { int64_t value; } nn_posix_time_t;
+typedef struct { int16_t year; int8_t month, day, hour, minute, second; } nn_calendar_time_t;
+bool nn_time_initialized(void) __asm__("_ZN2nn4time13IsInitializedEv");
+uint32_t nn_time_now(nn_posix_time_t *out)
+  __asm__("_ZN2nn4time23StandardUserSystemClock14GetCurrentTimeEPNS0_9PosixTimeE");
+uint32_t nn_time_to_calendar(nn_calendar_time_t *out, void *info, const nn_posix_time_t *time)
+  __asm__("_ZN2nn4time14ToCalendarTimeEPNS0_12CalendarTimeEPNS0_22CalendarAdditionalInfoERKNS0_9PosixTimeE");
+#define CALENDAR_INFO_SIZE 64 /* CalendarAdditionalInfo (24 bytes), with room to spare */
+
+static bool clock_calendar(nn_calendar_time_t *calendar)
+{
+  nn_posix_time_t now;
+  char info[CALENDAR_INFO_SIZE];
+  if (!nn_time_initialized() || nn_time_now(&now) != 0 || nn_time_to_calendar(calendar, info, &now) != 0)
+    return false;
+  return true;
+}
+
+/* the fields are signed: kept to a date's and a clock's range, so the text is always the same length */
+static unsigned clock_field(int value, unsigned max)
+{
+  return value < 0 ? 0 : (unsigned)value > max ? max : (unsigned)value;
+}
+
+bool sys_clock_stamp(char *buf, int len)
+{
+  nn_calendar_time_t c;
+  buf[0] = 0;
+  if (!clock_calendar(&c))
+    return false;
+  snprintf(buf, len, "%04u%02u%02u-%02u%02u%02u", clock_field(c.year, 9999), clock_field(c.month, 12),
+           clock_field(c.day, 31), clock_field(c.hour, 23), clock_field(c.minute, 59), clock_field(c.second, 59));
+  return true;
+}
+
+bool sys_clock_time(char *buf, int len)
+{
+  nn_calendar_time_t c;
+  buf[0] = 0;
+  if (!clock_calendar(&c))
+    return false;
+  snprintf(buf, len, "%02u:%02u:%02u", clock_field(c.hour, 23), clock_field(c.minute, 59),
+           clock_field(c.second, 59));
+  return true;
+}
+
 size_t log_take_pending(char *out, size_t cap)
 {
   file_lock_take();

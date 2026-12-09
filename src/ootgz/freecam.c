@@ -288,6 +288,15 @@ bool freecam_steer_begin(double eye_now[3], double at_now[3])
 
 bool freecam_steering(void) { return freecam_on && steered; }
 
+bool freecam_kept_view(double eye_out[3], double at_out[3])
+{
+  if (!game_view_kept)
+    return false;
+  memcpy(eye_out, game_eye, sizeof(game_eye));
+  memcpy(at_out, game_at, sizeof(game_at));
+  return true;
+}
+
 void freecam_steer(const double eye_to[3], const double at_to[3])
 {
   if (!freecam_steering())

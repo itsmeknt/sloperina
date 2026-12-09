@@ -706,7 +706,7 @@ files go to `sloperinaGZ/flaglog/` on the SD card. There are three, each with it
 The switches are kept in the settings, so they stay on across starts. The lines under the menu show each file and
 how many rows this session has added. While **record flag changes** is on, **Event flag written to CSV** shows in the bottom right
 when a flag changes, at most once a second ("3 event flags written to CSV" when more changed in that time). Each
-change is also kept in the log menu: choose **event flags** as its filter (2.8.5).
+change is also kept in the log menu: choose **event flags** as its filter (2.8.6).
 
 Each row has the date and time (the console's clock, e.g. `13/11/2026 15:47:02`), the seconds since this session's recording
 started, the frame, the map, Link's position, what Link was doing (`EvtTalk` while he talks), the
@@ -735,7 +735,161 @@ also adds the script (`set_by`, e.g. `SageOfWater/IceCavern_WaterSerenade` for t
 `Step04`), the NPC and the dialogue just before the change. The scripts say who *can* set a flag, so when several
 can, the `match` column says how sure the pick is; see the tool's help.
 
-#### 2.8.5 Log
+#### 2.8.5 Replay
+
+Two records of what happened while you played, written to the SD card, each a submenu of its own. Both are off at
+first and kept in the settings. Neither writes anything while the world isn't running: not while this menu is open,
+while frame advance holds the game, on the game's pause screen or item wheel, in its inventory, maps, save and
+game-over screens, in a loading zone or a warp, in an NPC's dialogue, or in an event or cutscene. The clocks stop with
+the world, so a pause doesn't use any of it up: 15 s means 15 seconds of played game.
+
+Those pauses are the rule: they are what keeps the log's rows and the ring's minute meaningful, and there is no way
+to record through them. (If one of those tests ever reads the game wrong, the tab records nothing and the log's `why=`
+says which one — that is a bug to fix, not a switch.) The line under the rows, and remote control's `replay`, always
+say what is stopping it.
+
+**watch log**
+
+**enabled** (off at first) writes one row a frame while the watch box's values change
+([2.6](#26-watches)), and one when the player's input or the map changes: what the box showed, to read back
+afterwards without a video of the screen. The box doesn't have to be on screen. The rows go to
+`sloperinaGZ/watchlog/<stamp>/watch-NNN.csv`, where `<stamp>` is the console's clock when recording started
+(`20261209-154702`; `session`, or `session-2`, if the clock isn't up yet). Every session gets a folder of its own, so
+nothing an earlier one wrote is ever added to or overwritten, and a new file is started (in the same folder) when the
+last reaches **log size**, under **enabled**: 1, 2, **5** (at first), 10, 25, 50 or 100 MB. `settings.ini` takes any number
+of MB (`watch_log_mb`) Nothing is ever deleted: the folders are there until you remove them yourself, and
+**debug > replay > watch log** shows the folder and file it's writing (`watch log: 20261209-154702/watch-003.csv,
+412 rows`). If the file it's writing goes away while the game runs (deleted, or the card mounted again), it says so in
+the log and starts a folder of its own on the next frame rather than stopping; that line, and any failure, still names
+the folder and file (`watch log: 20261209-154702-2/watch-001.csv failed`).
+
+Under **recorded** the last rows are drawn as a table, newest first, six at a time, with a scroll bar beside them.
+Every row has the same columns, in the same cells, with a heading over each: **frm**, **x**, **y**, **z**, **face**,
+**hs**, **vy**, **act**, **zr**, **input**.
+
+| Heading | Column | What |
+|---|---|---|
+| `frm` | frame | The game's frame counter (shorter than "frame": ten columns and the blanks their headings need are all 60 cells hold). |
+| `x` `y` `z` | position | Link's position, two decimals (three in the file). |
+| `face` | facing | Which way he faces, whole degrees, 0 = +z (0.1° in the file). |
+| `hs` | across | His speed across, two decimals: what the **speed** watch measures. |
+| `vy` | vertical | His speed up or down, two decimals: what the **y speed** watch shows. |
+| `act` | action | His main action's id in the game's player action table. |
+| `zr` | ZR | The item on ZR, its id in the game's item list: `0` nothing, `-` unreadable. |
+| `input` | input | What the pad did: `+A` went down, `-A` let go, `-` nothing; then each stick held off centre, by its letter and its direction among eight as the cardinal letters (`U` `R` `D` `L`, a diagonal as the two it lies between): `L.U` the left stick pushed up, `L.UR` up and right, `R.D` the right stick down. With both sticks off centre both are shown, and the dots go so that both fit the six cells (`LU RD`, worst case `LURRDL`); a direction is never cut in half — a stick is left out whole instead, and the file keeps both sticks' raw values either way. |
+
+Values are left-aligned at their column, because a number is drawn from its first character: that's the edge that
+lines up between rows.
+
+Those ten fill the 60 cells a menu line has, so the table rounds (positions and speeds to two decimals, facing to
+whole degrees) and leaves out what the file keeps: the map and its spawn, `wpn`, `gnd`, `lock`, `hand`, the message
+window, the event, the game's menu screen, both sticks raw, and the box's own values in `watches`. **↑** above the rows
+says which ones are showing (`↑ 1-8 / 3600`); **L** on it scrolls them (held, it keeps going), and **↓** under them the
+other way. Under those, **scroll to top** and **scroll to bottom** jump to the newest rows kept and to the oldest. Under them is the **full data** line: the file being written and how many rows it has
+(`full data: 20261209-154702/watch-003.csv, 412 rows`).
+
+**L on a row puts Link back where that row had him**: his position and facing, the speed he had, the item on ZR (all
+four item buttons, through the game's own GameData path), the camera, and the ground probe. The menu **stays open**, so several rows can be tried in
+turn, and the log says what each one did. Only in the row's own map (a row from another map says so and does nothing).
+
+It moves him with **the same code remote control's `place` runs** — not a copy of it: `place.c` holds one place
+(`position_set(x, y, z, facing)` then `position_load()`, re-issued every 20 frames for up to 120 while he isn't there) and
+the client's own loop around it (`macro.py`'s `_check_place`: up to eight places, each read back **on the place's own
+frame**, before the game's physics has had one to drop him, and compared as the client compares — his spot, his height
+and his facing to `1e-4 m`/`1e-4°`, widened by `1e-6` of the number for a far spot). Two places that leave him on the
+same spot are separated by a metre and a degree off on every number before the spot is asked for again (`macro.py`'s
+nudge). Eight places at most, then it says so with a notice and a log line naming where he is against where he was asked
+to be. Because it is the verb's own code, a row can't drift from what the clients proved against the game. Since that path is
+**save / load position**, it takes your saved position with it: the row's spot becomes the saved one (the row's hint
+says so).
+
+Once he is there, the row's facing is asked for again while it is off — `position.c` turns him once and the game
+applies a turn over a frame or two, so a little can be left (seen: 0.67° on one row, nothing on the next); the rest is
+asked for through the game's own turn until it is the row's, or thirty frames have gone by. And **his height goes back
+even if the row was in the air** — the load itself stands him on the
+ground (that's what the game does with a load position), so a spot above it, from a jump, a fall or a glide, is put
+back with the controller's own position setter and the game's physics does the rest: he falls from there, slowly if he
+is holding a cucco, which glides. Then the speed goes back in the direction he was facing (a row keeps how fast he was going, not which way
+he was moving, so a strafe comes back as a walk forwards); the item buttons go back one slot at a time (`pouch.c`'s
+GameData fields, so ZR has the item he had); the ground probe's held anchor is cleared, so the game rescans the ground
+where he is now instead of keeping the cell it had where he was; and the camera goes to the row's **own eye and
+look-at points**, which the row keeps as they were (the camera watch's three numbers can't rebuild them: its distance
+is eye to Link's feet, but its angle and pitch are eye to the look-at, which is above his feet — a pose rebuilt from
+them sat on the floor). It is **steered through freecam.c**, the actor placer's own path, and not written: the game's
+camera logic sets eye and look-at again every frame after the frame hook, and freecam's own hook writes them last, so
+a write from the hook showed nothing. Steering starts on arrival and holds while this menu is open (it holds the
+game's input anyway) **and after you close it, until you touch the pad** — a button, or a stick pushed. Nothing is
+timed, so the row's picture stays as long as you want to look at it. When you do touch it, the game's own camera is
+first given the row's view — its view and orbit fields, plus what a map's arrival does to its chase target, written
+again every frame until the game's own camera state has the row's view (a memfile load does the same) — so it
+**carries on from where the row had it** instead of jumping back to where it was before you opened the menu. The pad
+is handed back at once, so the press that ended the hold isn't swallowed; the steer keeps the picture for those few
+frames and then ends. The log says how long it took and whether the game's camera had it
+(`replay: the game's camera takes the row's view after N frames (it has it): it reads … the row's …`). The player camera's view and orbit fields go back too, so the game's camera resumes on the recorded orbit, and
+the log says how long the row's view was held. The camera's *behaviour* (its component and AI action state) isn't kept — a
+memfile keeps that, a row doesn't — and neither is Link's action or animation: those are the game's own state machine,
+which a row can't set (a row says what he was doing in `act`, for reading, not for replaying).
+
+Each row of the file has:
+
+| Column | What |
+|---|---|
+| `t`, `ltime` | Seconds of played game, and frames of it (a pause stops both). |
+| `frame` | The game's own frame counter. |
+| `map`, `spawn` | The map loaded, and the spawn point the game entered it at. |
+| `autosave` | AutoSaveMgr's note of what Link was doing when it last saved. It is left there from that save, so it reads `EvtWait` in ordinary play: a hint, not a live state (FINDINGS 9.53). |
+| `x`, `y`, `z`, `facing` | Link's drawn position, and which way he faces in degrees (0 = +z). |
+| `speed`, `y_speed` | His speed across, as the **speed** watch measures it, and his speed up or down, as the **y speed** watch shows it. |
+| `act`, `wpn` | His main and weapon action ids from the game's own action table (a walking Link read `40`, the ocarina's demo `134`, guarding `65` or `142`; FINDINGS 9.42). |
+| `gnd` | On the ground (the player flag's bit 0). |
+| `lock` | What he has locked: `0` nothing, `1` to `3` a target (the game's own values). |
+| `hand`, `zr` | What he's holding, and the item on ZR: item ids, `0` for nothing. |
+| `dlg` | The message window's state: `closed`, `typing`, `waiting`, `choice:<n>`... |
+| `evt` | The event that's running, by its current flow (`DmF_SY_FallDown`...), `-` when none runs, `?` if a running one's name can't be resolved. |
+| `scr` | The game's own menu screen: `None` in play, `ItemMenu`, `Loading`, `GameOver`... |
+| `wheel` | The item wheel: `closed`, `opening`, `open`. |
+| `inp`, `prs` | The buttons held, and the ones that went down on that frame. |
+| `lx`, `ly`, `rx`, `ry` | Both sticks, raw (-32767 to 32767). |
+| `watches` | The box itself, as `name=value` pairs in one quoted field. |
+
+`-` is a value that can't be read, and `hand`/`zr` are `-1` in the file where the player object isn't known yet. `-` is a value that isn't
+readable. A line starting `#box` says which watch each of the box's values is; one is written whenever the box
+changes (a watch added, removed or renamed), and the rows after it are in that order.
+
+Lines starting with `#` are comments, so `pandas.read_csv(file, comment="#")` reads the file, as do awk and grep. The
+log file ([2.8.6](#286-log)) says when recording starts and stops, and why.
+
+**snapshots**
+
+**enabled** (off at first) takes a memfile every **interval** *of the game's own frames* (under it: 60, 180, 300, 600,
+**900** at first — 15 s — 1800, 3600, 7200 or 18000, which is 300 s) and keeps the last eight: two minutes at 900 frames.
+Counting in frames is what makes it independent of the emulator: a second is 60 of the game's frames, so an emulator
+presenting them faster (a dynamic-FPS setting) gets through 900 frames sooner in wall clock and the ring still holds the
+same 15 seconds *of game*. The watch log's `t` column is wall clock and `ltime` is frames, so a file written at another
+rate shows `t` differing from `ltime/60`. They're
+ordinary memfiles, in `sloperinaGZ/memfile-ring/ring-NNNN.szm`. The number only goes up, so the highest is the
+newest; the one eight back is deleted as the next is taken (the ring is a rolling buffer, unlike the log), and whatever
+was there from before is deleted when the switch is turned on (a snapshot from another session doesn't belong in "the
+last two minutes").
+
+Below it, the eight as a row each, newest first: the map, and how long ago it was taken in the game's own frames (`180f
+ago`: counted only while the world runs, so a menu, a pause or the emulator's frame rate doesn't age it). Where Link was
+when it was taken, the clock time and the countdown are in remote control's `replay`. How long a snapshot lives isn't on
+the row: the ring keeps eight, whatever
+**interval** says, so the window is `8 x interval` (7200 frames, two minutes, at 900).
+Each row has two buttons, **d-left/right** choosing one and **L** pressing it:
+
+- **load** loads that snapshot as it is, from its own file: no memfile slot is used or changed (the menu closes, as
+  **load memfile** does, and the load goes on as any other's).
+- **save** asks which of the five memfile slots, then keeps the snapshot in it, to load from **save / memfile
+  management > memfiles** whenever you like. That slot's own memfile is replaced: this is the one way a snapshot moves
+  into the slots you manage.
+
+The snapshots are their own thing until then: taking one uses no memfile slot, and four files sit in
+`memfile-ring/` (which **save / memfile management > memfiles > import/export** can copy out too). A row is grey,
+saying `(empty)`, until a snapshot has been taken.
+
+#### 2.8.6 Log
 
 Under **log history**: the last 128 messages sloperinaGZ wrote, newest first, five at a time. **↑** above them and
 **↓** below them scroll (hold **L** to keep going), and in the game's style a scroll bar beside them shows where you are.
@@ -752,7 +906,7 @@ Everything is also written to **`sloperinaGZ/log.txt`** on the SD card (on an em
 Lichii build 150+: `%APPDATA%\lichii\sdmc\sloperinaGZ\log.txt`; Fritchii v5.8+: `%APPDATA%\fritchii\sdmc\sloperinaGZ\log.txt`; Eden and older Lichii / Fritchii: `%APPDATA%\eden\sdmc\sloperinaGZ\log.txt`), with the time since the game started and the game's frame counter (`[   12.345 f742] ...`: the **frame** watch's number, to match a line to a frame), about once a
 second. It starts fresh each time the game starts. Send it along when you report a problem.
 
-#### 2.8.6 Story
+#### 2.8.7 Story
 
 | Item | What it does |
 |---|---|
@@ -902,6 +1056,9 @@ order on the game's thread. What each line did is added to `sloperinaGZ/remote/o
 | `run` | Lets the game run again. |
 | `input <buttons> [ls <x> <y>] [rs <x> <y>] [for <frames>]` | Buttons and sticks for the game, on top of the controller's: names with `+` between (`A+ZL`, at most four), a number (`0x41`) or `-` for none; a stick is -32767 to 32767 each way. For one frame unless said; `for 0` lasts until the next `input`; `input off` ends it. The menu's shortcuts don't see these buttons: use `fire` for those. |
 | `status` | The menu screen that's up (`screen`: `None` in play, `Loading`, `ItemMenu`, `GameOver`...), the item wheel (`wheel`: `closed`, `opening`, `open`), the message window (`dialog`: `closed`, `typing`, `waiting` for A, `turning` the page, `choices` appearing, `choice:<n>` with the cursor on option n) and its message (`msg`, e.g. `Npc_Hylia_Soldier_008_Child:Talk_03`), the event that's running (`event`, its current flow), the game's frame counter, the map, where Link is and which way he faces (`facing`, degrees), how he moves (`vy`, `hs`: his speed up and across), what he holds and has on ZR (`hand`, `zr`), whether ZL has a target (`lock`: 2 yes, 3 no), whether he's on the ground, his main and weapon action ids (`act`, `wpn`), whether the menu and the game's pause screen are open, whether the game is held, and the warp's state. `vy` and `hs` are the velocity as the game last set it, so they can keep a value while Link stands still (after a landing, for one). |
+| `watchlog [on\|off]` | The **debug > replay** watch log ([2.8.5](#285-replay)): turns it on or off, and says what it's writing (`watch log: watch-002.csv, 412 rows, 1.2 of 5 MB`). |
+| `snapshots [on\|off]` | The **debug > replay** snapshots ([2.8.5](#285-replay)): the same, e.g. `snapshots: 12 taken, ring-0011.szm, 3 of 15 s, 4 kept`. |
+| `replay` | Everything the replay tab's two records are doing, a line each, for reporting a problem: the gate (what stops recording now: the menu, a pause, a message window...) and what each test read (`gate=on why=live menu=0 fa=0 ... scr=None gamescreen=0 paused=0 dlg=closed evt=0 state=Move`), the watch log's file and rows, its three newest rows, the ring's counters and its four slots. The log has the same gate line as `recording: gate=...`, every few seconds while either switch is on and each time it starts or stops. |
 | `trace <frames>` / `trace off` | A line for each of the next frames, without holding the script up: `<line> t y= vy= hs= x= z= hand= zr= paused= lock= ground= act= wpn=`. |
 | `actors [metres]` | The running actors within that distance of Link (6 unless said), nearest first, by the game's names, with where each is (`x y z`) and its address (for `drown` and `peek`; spawned actors that `actor` doesn't list are here too). |
 | `spawn <actor> [metres]` | The game makes that actor that far in front of Link (2 m unless said), facing him, as **debug > actors > quick spawn** does; the line ends once it's running in the scene (`ok spawn <actor>: made after <n> frames`), or with `err` if the game refused it or it didn't appear within 600 frames. Only the names the game has (those in quick spawn's **all** lists, and the animals), in any case (`Enemy_Wolfos`). |
@@ -1000,7 +1157,7 @@ game's pause screen closed):
 Settings are saved on the SD card in `sloperinaGZ/settings.ini` (on an emulator, its virtual SD card) a couple of
 seconds after you close the menu. It's plain `key=value` text: cheats, watches (which, in what order, their types,
 names and whether shown), the watches box, menu size, background, hiding in game menus, language, input display,
-levitate, frame advance, save position, flag logging, void out, remote control and the commands' binds. Delete it to go back to the defaults. Your game saves are never touched. The markers of **debug > mark coordinates** are in their own file, `sloperinaGZ/markers.txt`.
+levitate, frame advance, save position, flag logging, replay (the watch log and the snapshots), void out, remote control and the commands' binds. Delete it to go back to the defaults. Your game saves are never touched. The markers of **debug > mark coordinates** are in their own file, `sloperinaGZ/markers.txt`.
 
 The game's pictures sloperinaGZ uses (the controllers in the input display, the menus' parts, the item icons)
 are kept in `sloperinaGZ/cache/` once they're made from your copy of the game, so later starts don't have to make

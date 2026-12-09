@@ -27,6 +27,10 @@ extern bool hide_world_over_item_wheel;
 bool world_overlays_hidden(void);
 
 void watches_sync(void);         /* rebuild the watches menu if the list changed */
+void replay_sync(void);          /* rebuild debug > replay > snapshots if the ring changed */
+/* remote "replay": everything the replay tab's two records are doing, a line each (watchlog.c, memring.c,
+ * recordgate.c); how many lines were written */
+int replay_report(char *out, int len);
 void menus_research_frame(void); /* debug > pause research: logging, every frame */
 
 #endif

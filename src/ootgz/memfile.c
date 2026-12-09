@@ -282,7 +282,12 @@ typedef struct {
   float             view[6];
 } memfile_t;
 
-static memfile_t memfiles[MEMFILE_SLOTS];
+/* The five the user picks from, and one more: the snapshot ring's (memring.c), which loads a captured .szm without
+ * taking a slot of the user's. Nothing lists it, saves it or exports it (every user-facing check is against
+ * MEMFILE_SLOTS), and a load from it keeps its buffers until the next one replaces it (a held actor is re-applied
+ * from it after the load). */
+#define MEMFILE_RING_SLOT MEMFILE_SLOTS
+static memfile_t memfiles[MEMFILE_SLOTS + 1];
 static memfile_t staging;
 static uint8_t  *inflight_save_buf; /* never freed while GameDataMgr save worker holds it */
 static int       slot;
@@ -3161,7 +3166,7 @@ static void step_post_load_jobs(void)
     return;
   if (held_reapply_frames > 0 && held_reapply_actor) {
     held_reapply_frames--;
-    if (held_reapply_slot >= 0 && held_reapply_slot < MEMFILE_SLOTS &&
+    if (held_reapply_slot >= 0 && held_reapply_slot <= MEMFILE_RING_SLOT && /* the ring's slot too */
         sys_mapped(held_reapply_actor, A_PREACTOR + 8, SYS_PERM_R) &&
         *(const uint32_t *)(held_reapply_actor + A_STATE) < 7u) {
       const memfile_held_t *h = &memfiles[held_reapply_slot].held;
@@ -4091,10 +4096,20 @@ static void begin_move_or_camera(const memfile_t *st)
 
 /* --- save -------------------------------------------------------------------------------------- */
 
+/* Where a snapshot goes: a memfile slot (this is "" and active_slot says which), or a .szm file on the SD card
+ * (the snapshot ring, memring.c). The capture is the same either way; only finish_save tells them apart.
+ * SZM_PATH_LEN, further down with the .szm files, is what a path there can be: checked against this below. */
+#define CAPTURE_PATH_LEN 256
+static char capture_path[CAPTURE_PATH_LEN];
+
 static void save_fail(const char *notice)
 {
-  log_printf("memfile %d save: %s", active_slot + 1, notice); /* not menu text */
+  if (capture_path[0])
+    log_printf("snapshot %s: %s", capture_path, notice); /* not menu text */
+  else
+    log_printf("memfile %d save: %s", active_slot + 1, notice); /* not menu text */
   gfx_notice(notice);
+  capture_path[0] = 0;
   uint8_t *desc0 = gd_file0_desc(0, 0);
   if (staging.save_buf && desc0 && (desc0[GD_DESC_FLAGS] & GD_FLAG_SAVE_WORK) &&
       sys_ptr((uintptr_t)(desc0 + GD_DESC_SAVE_BUF)) == (uintptr_t)staging.save_buf) {
@@ -4106,12 +4121,72 @@ static void save_fail(const char *notice)
   set_phase(L_IDLE);
 }
 
+static uint8_t *szm_encode(const memfile_t *st, const char *name, uint32_t *size_out);
+
+/* a file's name without its folder and extension: what the .szm header records it as */
+static void path_stem(const char *path, char *out, int len)
+{
+  const char *base = path;
+  for (const char *p = path; *p; p++)
+    if (*p == '/')
+      base = p + 1;
+  int n = 0;
+  for (; base[n] && base[n] != '.' && n < len - 1; n++)
+    out[n] = base[n];
+  out[n] = 0;
+}
+
+/* The snapshot ring's save: the bytes a slot would keep, written as a .szm as memfile_export does, then freed. The
+ * slots aren't touched (memfile_capture_to, memring.c). */
+static void finish_capture_file(uint32_t written)
+{
+  char name[MEMFILE_NAME_MAX + 1], map[GD_STR_LEN], start[GD_STR_LEN];
+  path_stem(capture_path, name, sizeof(name));
+  snprintf(map, sizeof(map), "%s", staging.map);
+  snprintf(start, sizeof(start), "%s", staging.start);
+  staging.save_size = written;
+  staging.used = true;
+  uint32_t size = 0;
+  uint8_t *bytes = szm_encode(&staging, name, &size);
+  if (!bytes) {
+    log_printf("snapshot %s: out of memory for %u bytes", capture_path, (unsigned)written);
+  } else {
+    fs_write_option_t flush = { FS_WRITE_FLUSH };
+    bool ok = fs_create_file(capture_path, size) == 0;
+    if (ok) {
+      fs_file_t file;
+      ok = fs_open(&file, capture_path, FS_WRITE) == 0;
+      if (ok) {
+        ok = fs_write(file, 0, bytes, size, &flush) == 0;
+        fs_close(file);
+      }
+    }
+    if (!ok) {
+      log_printf("snapshot %s: couldn't write it (%u bytes)", capture_path, (unsigned)size);
+      fs_delete_file(capture_path);
+    } else {
+      log_printf("snapshot %s: %s at \"%s\", %.2f %.2f %.2f life %d, %u bytes", capture_path, map, start,
+                 (double)staging.x, (double)staging.y, (double)staging.z, (int)staging.life, (unsigned)size);
+      gfx_logf("snapshot %s saved", name); /* the bottom right's line, as "memfile %d saved" is */
+    }
+    free16(bytes);
+  }
+  free_memfile(&staging);
+  status[0] = 0;
+  capture_path[0] = 0;
+  set_phase(L_IDLE);
+}
+
 static void finish_save(const uint8_t *desc0)
 {
   uint32_t written = *(const uint32_t *)(desc0 + GD_DESC_WRITTEN);
   uint32_t magic = *(const uint32_t *)staging.save_buf;
   if (magic != GD_SAVE_MAGIC || written < 16u || written > staging.save_cap) {
     save_fail("can't save a memfile: game data not readable");
+    return;
+  }
+  if (capture_path[0]) { /* the snapshot ring's: to its file, and the slots left alone */
+    finish_capture_file(written);
     return;
   }
   uint32_t orig_cap = staging.save_cap;
@@ -4160,6 +4235,45 @@ static void end_camera_guard(void)
     set_phase(L_IDLE);
 }
 
+/* The camera's view and orbit fields, packed for a placement (replayplace.h). camera_put takes a whole CAMERA_BYTES
+ * blob; putting one of these back builds it, so the writes go through the same path a memfile's camera does. */
+#define CAMERA_ORBIT_BYTES 0x5Cu /* { 0x30, 8, 4, 8, 4, 8, 4, 4, 4 } */
+_Static_assert(CAMERA_VIEW_BYTES + CAMERA_ORBIT_BYTES == MEMFILE_CAMERA_BYTES, "the camera pack's size");
+
+bool memfile_camera_take(uint8_t out[MEMFILE_CAMERA_BYTES])
+{
+  uint8_t *state = camera_state();
+  if (!state)
+    return false;
+  memcpy(out, state + CAMERA_BEGIN, CAMERA_VIEW_BYTES);
+  uint8_t *orbit = out + CAMERA_VIEW_BYTES;
+  for (size_t i = 0; i < sizeof(camera_orbit) / sizeof(*camera_orbit); i++) {
+    memcpy(orbit, state + camera_orbit[i].offset, camera_orbit[i].size);
+    orbit += camera_orbit[i].size;
+  }
+  return true;
+}
+
+bool memfile_camera_put(const uint8_t in[MEMFILE_CAMERA_BYTES])
+{
+  uint8_t blob[CAMERA_BYTES];
+  memset(blob, 0, sizeof(blob));
+  memcpy(blob, in, CAMERA_VIEW_BYTES); /* at CAMERA_BEGIN, which is the blob's first byte */
+  const uint8_t *orbit = in + CAMERA_VIEW_BYTES;
+  for (size_t i = 0; i < sizeof(camera_orbit) / sizeof(*camera_orbit); i++) {
+    memcpy(blob + camera_orbit[i].offset - CAMERA_BEGIN, orbit, camera_orbit[i].size);
+    orbit += camera_orbit[i].size;
+  }
+  return camera_put(blob);
+}
+
+/* The game's own "the camera's target is Link's new spot, jump to it" (player_camera_arrive): what a memfile's fast
+ * load does after an in-place move (camera_arrive above). */
+bool memfile_camera_arrive(void) { return camera_arrive(); }
+
+/* The ground probe at his new spot: clearing its held anchor makes the game run all 64 rays there (as a load does) */
+void memfile_void_probe_clear(void) { clear_void_ring(); }
+
 /* --- when the game can't be saved or loaded from ------------------------------------------------- */
 
 static bool in_cutscene(void) { return eventskip_known() && eventskip_running(); }
@@ -4167,45 +4281,53 @@ static bool in_cutscene(void) { return eventskip_known() && eventskip_running();
 /* the game's pause screen or map is up or opening (the item wheel, which pauses with no menu screen, isn't) */
 static bool pause_menu_up(void) { return gd_game_pausing() || (gd_game_paused(0, 0) && gd_game_menu_screen()); }
 
-bool memfile_save(int s)
+/* Why a memfile can't be saved from here (the message for the menu), or 0; then *mgr_out and *buf_size_out are
+ * what the save needs. The snapshot ring asks this before it starts one, so that the reason doesn't go on the screen
+ * every frame. */
+static const char *save_blocked(uint8_t **mgr_out, uint32_t *buf_size_out)
 {
-  if (s < 0 || s >= MEMFILE_SLOTS)
-    return false;
-  end_camera_guard();
-  if (phase != L_IDLE) {
-    gfx_notice("memfile is busy");
-    return false;
-  }
+  if (phase != L_IDLE)
+    return "memfile is busy";
   bool loading = false;
   gd_get_bool(F_IS_LOADING_BANC, &loading);
-  if (loading || warp_pending()) {
-    gfx_notice("can't save a memfile while a map is loading");
-    return false;
-  }
+  if (loading || warp_pending())
+    return "can't save a memfile while a map is loading";
   bool game_over = false;
   gd_get_bool(F_IS_GAME_OVER, &game_over);
-  if (in_cutscene() || game_over) {
-    gfx_notice(game_over ? "can't save a memfile during a game over" : "can't save a memfile during a cutscene");
-    return false;
-  }
-  if (pause_menu_up()) {
-    gfx_notice("can't save a memfile while the game is paused");
-    return false;
-  }
+  if (game_over)
+    return "can't save a memfile during a game over";
+  if (in_cutscene())
+    return "can't save a memfile during a cutscene";
+  if (pause_menu_up())
+    return "can't save a memfile while the game is paused";
   retire_inflight_buf();
-  if (inflight_save_buf) {
-    gfx_notice("memfile is busy");
-    return false;
-  }
+  if (inflight_save_buf)
+    return "memfile is busy";
   uint8_t *mgr = 0;
   uint32_t buf_size = 0;
-  if (!gd_ready() || !gd_file0_desc(&mgr, &buf_size) || !z64hd_game->gd_request_save) {
-    gfx_notice("can't save a memfile: game data not found");
-    return false;
-  }
+  if (!gd_ready() || !gd_file0_desc(&mgr, &buf_size) || !z64hd_game->gd_request_save)
+    return "can't save a memfile: game data not found";
   const char *map = gd_get_str(GD_STR_MAP);
-  if (!map || !map[0]) {
-    gfx_notice("can't save a memfile: the map isn't known");
+  if (!map || !map[0])
+    return "can't save a memfile: the map isn't known";
+  if (mgr_out)
+    *mgr_out = mgr;
+  if (buf_size_out)
+    *buf_size_out = buf_size;
+  return 0;
+}
+
+bool memfile_capture_ready(void) { return !save_blocked(0, 0); }
+const char *memfile_capture_blocked(void) { return save_blocked(0, 0); }
+
+static bool start_save(int s)
+{
+  end_camera_guard(); /* a load's camera guard ends here: a new save does that (it isn't a question to ask) */
+  uint8_t *mgr = 0;
+  uint32_t buf_size = 0;
+  const char *blocked = save_blocked(&mgr, &buf_size);
+  if (blocked) {
+    gfx_notice(blocked);
     return false;
   }
 
@@ -4235,7 +4357,8 @@ bool memfile_save(int s)
     return false;
   }
 
-  snprintf(staging.map, sizeof(staging.map), "%s", map);
+  const char *map = gd_get_str(GD_STR_MAP); /* save_blocked just checked it */
+  snprintf(staging.map, sizeof(staging.map), "%s", map ? map : "");
   const char *start = gd_get_str(GD_STR_SPAWN);
   snprintf(staging.start, sizeof(staging.start), "%s", start ? start : "");
 
@@ -4263,11 +4386,37 @@ bool memfile_save(int s)
 
   active_slot = s;
   world_on_save();
-  snprintf(status, sizeof(status), TF("saving memfile %d"), s + 1);
+  if (capture_path[0])
+    snprintf(status, sizeof(status), "%s", T("saving a snapshot"));
+  else
+    snprintf(status, sizeof(status), TF("saving memfile %d"), s + 1);
   if (MAIN_FN(gd_req_save_t, z64hd_game->gd_request_save)(mgr, staging.save_buf, 0))
     set_phase(L_SAVING_WAIT);
   else
     set_phase(L_SAVING_REQ);
+  return true;
+}
+
+bool memfile_save(int s)
+{
+  if (s < 0 || s >= MEMFILE_SLOTS)
+    return false;
+  if (capture_path[0]) { /* the snapshot ring is taking one */
+    gfx_notice("memfile is busy");
+    return false;
+  }
+  return start_save(s);
+}
+
+bool memfile_capture_to(const char *path)
+{
+  if (!path || !path[0] || !memfile_capture_ready())
+    return false;
+  snprintf(capture_path, sizeof(capture_path), "%s", path);
+  if (!start_save(0)) {
+    capture_path[0] = 0;
+    return false;
+  }
   return true;
 }
 
@@ -4299,8 +4448,21 @@ static bool can_fast_reload(const memfile_t *st)
   return !game_over && alive && gd_get_bool(F_REQ_RESET_GIMMICK, &req);
 }
 
+/* what a load is reading, for its log lines and the menu's status: "memfile 2", or "snapshot" for the ring's own
+ * slot (MEMFILE_RING_SLOT), which isn't one of the user's */
+static const char *load_name(int s, char *buf, int len)
+{
+  if (s == MEMFILE_RING_SLOT)
+    snprintf(buf, len, "%s", "snapshot"); /* not menu text */
+  else
+    snprintf(buf, len, "memfile %d", s + 1);
+  return buf;
+}
+
 static bool start_load_now(int s, uint8_t *mgr)
 {
+  char name[24];
+  load_name(s, name, sizeof(name));
   clear_post_load_jobs();
   memfile_t *st = &memfiles[s];
   active_slot = s;
@@ -4309,31 +4471,31 @@ static bool start_load_now(int s, uint8_t *mgr)
       gfx_notice("can't load a memfile now: game data is busy");
       return false;
     }
-    log_printf("memfile %d load (fast ResetGimmick): %s", s + 1, st->map); /* not menu text */
+    log_printf("%s load (fast ResetGimmick): %s", name, st->map); /* not menu text */
     fast_load = true;
-    snprintf(status, sizeof(status), TF("loading memfile %d"), s + 1);
+    snprintf(status, sizeof(status), TF("loading %s"), name);
     set_phase(L_FAST_WAIT_GD);
     return true;
   }
 
-  log_printf("memfile %d load (full): %s at \"%s\"", s + 1, st->map, st->start); /* not menu text */
+  log_printf("%s load (full): %s at \"%s\"", name, st->map, st->start); /* not menu text */
   if (!age_warp_to_silent(st->map, st->start, st->have_pos)) {
     gfx_notice("can't load a memfile now: the game refused the map change");
-    log_printf("memfile %d load: refused before GameData touched", s + 1); /* not menu text */
+    log_printf("%s load: refused before GameData touched", name); /* not menu text */
     return false;
   }
   old_actor = link_actor();
   saw_unload = false;
   overrides_armed = false;
   fast_load = false;
-  snprintf(status, sizeof(status), TF("loading memfile %d"), s + 1);
+  snprintf(status, sizeof(status), TF("loading %s"), name);
   set_phase(L_WAIT_LOADING);
   return true;
 }
 
 bool memfile_load(int s)
 {
-  if (s < 0 || s >= MEMFILE_SLOTS)
+  if (s < 0 || s > MEMFILE_RING_SLOT) /* the ring's own slot is the one past the user's five */
     return false;
   memfile_t *st = &memfiles[s];
   if (!st->used || !st->save_buf) {
@@ -4367,9 +4529,11 @@ bool memfile_load(int s)
       gfx_notice("can't load a memfile during a cutscene");
       return false;
     }
-    log_printf("memfile %d load: ending cutscene before loading", s + 1); /* not menu text */
+    char name[24];
+    load_name(s, name, sizeof(name));
+    log_printf("%s load: ending cutscene before loading", name); /* not menu text */
     active_slot = s;
-    snprintf(status, sizeof(status), TF("loading memfile %d"), s + 1);
+    snprintf(status, sizeof(status), TF("loading %s"), name);
     set_phase(L_CANCEL_EVENT);
     return true;
   }
@@ -4768,6 +4932,7 @@ void memfile_frame(void)
 #define SZM_SLACK       0x10000u /* room for every section but the snapshot and the session fields */
 #define SZM_DIR         SD_DIR "/" MEMFILE_DIR_NAME
 #define SZM_PATH_LEN    (sizeof(SZM_DIR) + MEMFILE_FOLDER_LEN + MEMFILE_NAME_MAX + 8)
+_Static_assert(CAPTURE_PATH_LEN >= SZM_PATH_LEN, "capture_path holds any .szm path (memfile_capture_to)");
 
 enum { STATE_POS = 1, STATE_LIFE = 2, STATE_MAGIC = 4, STATE_TIME = 8, STATE_NAYRU = 16 };
 enum { EXTRA_VEL = 1, EXTRA_FALL = 2, EXTRA_SAVEPOS = 4, EXTRA_RESTART = 8, EXTRA_RNG = 16, EXTRA_VOID_RING = 32 };
@@ -5689,6 +5854,17 @@ bool memfile_import(int i, int s)
 {
   if (i < folder_count || i >= file_count || s < 0 || s >= MEMFILE_SLOTS)
     return false;
+  char path[SZM_PATH_LEN];
+  szm_path(path, browsing, file_names[i], MEMFILE_EXT);
+  return memfile_import_at(path, s);
+}
+
+/* the .szm at `path` into slot s: the browsed folder's files (memfile_import), or the snapshot ring's (memring.c),
+ * which aren't under it */
+static bool read_szm_into(const char *path, int s)
+{
+  if (!path || !path[0] || s < 0 || s > MEMFILE_RING_SLOT)
+    return false;
   end_camera_guard();
   retire_inflight_buf();
   if (phase != L_IDLE || inflight_save_buf) {
@@ -5699,8 +5875,6 @@ bool memfile_import(int i, int s)
     gfx_notice("no SD card: memfiles can't be imported");
     return false;
   }
-  char path[SZM_PATH_LEN];
-  szm_path(path, browsing, file_names[i], MEMFILE_EXT);
   fs_file_t f;
   int64_t size = 0;
   if (fs_open(&f, path, FS_READ) != 0) {
@@ -5740,9 +5914,31 @@ bool memfile_import(int i, int s)
   free_memfile(&memfiles[s]);
   memfiles[s] = loaded;
   loaded = (memfile_t){ 0 };
-  log_printf("memfile %d imported: %s (%s)", s + 1, path, memfiles[s].map); /* not menu text */
-  gfx_logf("%s imported to memfile %d", file_names[i], s + 1);
+  char name[MEMFILE_NAME_MAX + 1];
+  path_stem(path, name, sizeof(name));
+  if (s == MEMFILE_RING_SLOT) {
+    log_printf("snapshot read: %s (%s)", path, memfiles[s].map); /* not menu text */
+  } else {
+    log_printf("memfile %d imported: %s (%s)", s + 1, path, memfiles[s].map); /* not menu text */
+    gfx_logf("%s imported to memfile %d", name, s + 1);
+  }
   return true;
+}
+
+bool memfile_import_at(const char *path, int s)
+{
+  if (s < 0 || s >= MEMFILE_SLOTS)
+    return false;
+  return read_szm_into(path, s);
+}
+
+/* The snapshot ring's own load (memring.c): the .szm at `path` into the ring's slot, which no user slot shares,
+ * then that slot loaded as any other. */
+bool memfile_load_file(const char *path)
+{
+  if (!read_szm_into(path, MEMFILE_RING_SLOT))
+    return false;
+  return memfile_load(MEMFILE_RING_SLOT);
 }
 
 /* --- menu accessors ---------------------------------------------------------------------------- */

@@ -66,6 +66,19 @@ bool watch_entry_is_locked(const watch_entry_t *e);
 bool watch_toggle_lock(int index);
 /* JS Height's f32: [[link_actor() + 0x270] + 0x358] + 0x18E8 (false while a pointer is missing) */
 bool js_height_address(uintptr_t *addr);
+#define PLAYER_JS_HEIGHT 0x18E8 /* js_height_address is the player object + this (the action table, its flags and
+                                 * the item on ZR are read from that object: watchlog.c) */
+/* the values the speed and facing watches show, for the watch log (watchlog.c): false where they can't be read */
+bool watches_measured_speed(float *speed);   /* Link's horizontal speed, as the box measures it each frame */
+bool watches_y_speed(float *speed);          /* his vertical speed, as the y speed watch shows it */
+/* the camera's look as the camera watches show it: its angle (degrees, 0 = +z), its pitch (degrees, up positive) and
+ * its distance from Link; false where the camera can't be read (replayplace.h puts a row's look back) */
+bool watches_camera(float *angle_deg, float *pitch_deg, float *distance);
+/* the render camera's own eye and look-at points, as the camera watch reads them: its angle and pitch are eye to
+ * look-at, its distance is eye to Link's feet (so the two together do not rebuild the eye — the look-at is above his
+ * feet). A watch log row keeps both points as they were, which is what a placement steers the camera to. */
+bool watches_camera_look(float eye[3], float at[3]);
+bool watches_facing_degrees(float *degrees); /* his facing, 0 = +z, 0..360 */
 bool watch_entry_address(const watch_entry_t *e, uintptr_t *addr, int *mw_type);
 void watch_move(int index, int dir);              /* up (-1) or down (+1) the list */
 void watch_set_label(int index, const char *label); /* "" = its own name again */
@@ -94,7 +107,7 @@ bool js_height_reset(void);
 void timer_toggle(void);
 void timer_reset(void);
 void lag_reset(void);
-/* frame hook: commands (menu closed) and the on-screen panel */
+/* frame hook: commands (menu closed), the on-screen panel, and the watch log (watchlog.c) */
 void watches_frame(bool menu_open);
 
 #endif

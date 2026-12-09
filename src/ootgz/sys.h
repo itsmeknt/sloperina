@@ -36,6 +36,12 @@ void sys_sleep_ns(int64_t ns); /* svcSleepThread */
 uint64_t sys_tick(void);
 uint64_t sys_tick_freq(void);
 
+/* The console's clock (nn::time, imported from sdk): false where it isn't running yet (the first frames) or can't be
+ * read. `stamp` is for a folder or file name, "20261209-154702"; `time` is for a row, "15:47:02". flaglog.c reads the
+ * clock itself for its rows' dates, which are longer and in the console's own format. */
+bool sys_clock_stamp(char *buf, int len);
+bool sys_clock_time(char *buf, int len);
+
 /* True if [addr, addr + size) is mapped with at least `perm`. Caches the last region. */
 bool sys_mapped(uintptr_t addr, size_t size, uint32_t perm);
 /* The frame hook and frame_counter() run once per presented frame. */

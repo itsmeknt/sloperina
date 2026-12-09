@@ -7,6 +7,9 @@
  *   opacity=0..100             arrival_cutscenes=0|1      levitate=0|1      levitate_speed=<units/s>
  *   menu_style=0 (the game's type; gz's pixel font, 1, is no longer offered: a 1 is read as 0)
  *   flag_log=0|1, flag_log_player_status=0|1, flag_log_story=0|1 (the flag log's three files, flaglog.h)
+ *   watch_log=0|1 (the watch box's log, watchlog.h), snapshots=0|1 (a memfile every 15 s, memring.h): debug > replay
+ *   watch_log_mb=<MB a log file may reach before a new one starts> (watchlog.h; 5 at first)
+ *   snapshot_interval_frames=<the game's frames between snapshots> (memring.h; 900, 15 s, at first)
  *   hookshot_hook_shown=0|1 (draw the hookshot's hook and aim, hsstore.h)
  *   remote_control=0|1 (run the scripts written to remote/cmd.txt, remote.h)
  *   hide_in_game_menus=0|1 (no watches, input display or log while the game's pause screen or map is open)
@@ -55,7 +58,10 @@
 #include "hsstore.h"
 #include "markers.h"
 #include "flaglog.h"
+#include "memring.h"
+#include "recordgate.h"
 #include "remote.h"
+#include "watchlog.h"
 #include "savebackup.h"
 #include "binds.h"
 #include "swkbd.h"
@@ -163,6 +169,10 @@ typedef struct {
   int32_t flag_log;
   int32_t flag_log_status;
   int32_t flag_log_story;
+  int32_t watch_log;
+  int32_t watch_log_mb;
+  int32_t snapshots;
+  int32_t snapshot_interval;  /* frames */
   int32_t hook_shown;
   int32_t guard_vision;
   int32_t guard_paths;
@@ -273,6 +283,10 @@ static snapshot_t take_snapshot(void)
   s.flag_log = flaglog_enabled;
   s.flag_log_status = flaglog_status_enabled;
   s.flag_log_story = flaglog_story_enabled;
+  s.watch_log = watchlog_enabled;
+  s.watch_log_mb = watchlog_file_mb;
+  s.snapshots = memring_enabled;
+  s.snapshot_interval = memring_interval_f;
   s.hook_shown = hsstore_shown;
   s.guard_vision = guardview_shown;
   s.guard_paths = guardview_paths;
@@ -400,6 +414,12 @@ static void apply_snapshot(const snapshot_t *s)
   flaglog_enabled = s->flag_log != 0;
   flaglog_status_enabled = s->flag_log_status != 0;
   flaglog_story_enabled = s->flag_log_story != 0;
+  watchlog_enabled = s->watch_log != 0;
+  if (s->watch_log_mb >= 1 && s->watch_log_mb <= 999)
+    watchlog_file_mb = s->watch_log_mb;
+  memring_enabled = s->snapshots != 0;
+  if (s->snapshot_interval >= 1 && s->snapshot_interval <= 3600 * GAME_FPS)
+    memring_interval_f = s->snapshot_interval;
   hsstore_shown = s->hook_shown != 0;
   guardview_shown = s->guard_vision != 0;
   guardview_paths = s->guard_paths != 0;
@@ -526,6 +546,10 @@ static const struct { const char *key; size_t field_offset; } int_keys[] = {
   INT_KEY("flag_log", flag_log),
   INT_KEY("flag_log_player_status", flag_log_status),
   INT_KEY("flag_log_story", flag_log_story),
+  INT_KEY("watch_log", watch_log),
+  INT_KEY("watch_log_mb", watch_log_mb),
+  INT_KEY("snapshots", snapshots),
+  INT_KEY("snapshot_interval_frames", snapshot_interval),
   INT_KEY("hookshot_hook_shown", hook_shown),
   INT_KEY("guard_vision", guard_vision),
   INT_KEY("guard_patrol_paths", guard_paths),
@@ -767,14 +791,16 @@ static void save_settings_file(const snapshot_t *s)
                   "input_display=%d\ninput_display_background=%d\ninput_display_parts=%d\n"
                   "input_display_style=%d\ninput_display_size=%d\ninput_display_position=%d\n"
                   "input_display_x=%d\ninput_display_y=%d\nmenu_style=%d\nhide_in_game_menus=%d\nhide_over_item_wheel=%d\nsave_backups=%d\nsave_backup_location=%d\nsave_backup_kinds=%d\nflag_log=%d\n"
-                  "flag_log_player_status=%d\nflag_log_story=%d\nhookshot_hook_shown=%d\n",
+                  "flag_log_player_status=%d\nflag_log_story=%d\nwatch_log=%d\nwatch_log_mb=%d\nsnapshots=%d\n"
+                  "snapshot_interval_frames=%d\nhookshot_hook_shown=%d\n",
                   s->lang, (int)s->frame_advance, (int)s->frame_advance_in_pause, (int)s->pause_display,
                   (int)s->menu_scale, (int)s->input_display, (int)s->input_display_bg, (int)s->input_parts,
                   (int)s->input_style, (int)s->input_size, (int)s->input_position, (int)s->input_x,
                   (int)s->input_y, (int)s->menu_style, (int)s->hide_in_game_menus, (int)s->hide_over_item_wheel,
                   (int)s->save_backups, (int)s->save_backup_location,
                   (int)s->save_backup_kinds, (int)s->flag_log,
-                  (int)s->flag_log_status, (int)s->flag_log_story, (int)s->hook_shown);
+                  (int)s->flag_log_status, (int)s->flag_log_story, (int)s->watch_log, (int)s->watch_log_mb,
+                  (int)s->snapshots, (int)s->snapshot_interval, (int)s->hook_shown);
   if (n < (int)sizeof(buf))
     n += snprintf(buf + n, sizeof(buf) - n,
                   "voids_shown=%d\nvoids_ground=%d\nvoids_deadly=%d\nvoids_ring=%d\nvoids_shift=%d\n"

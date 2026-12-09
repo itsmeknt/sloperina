@@ -13,14 +13,18 @@
 #include "gamedata.h"
 #include "input.h"
 #include "pausemgr.h"
+#include "recordgate.h"
 #include "link.h"
 #include "menu.h"
 #include "levitate.h"
 #include "menus.h"
+#include "memring.h"
+#include "watchlog.h"
 #include "frametrace.h"
 #include "nvn.h"
 #include "physdump.h"
 #include "navstate.h"
+#include "place.h"     /* the place itself, shared with the watch log's rows */
 #include "position.h"
 #include "pouch.h"
 #include "sdfs.h"
@@ -688,52 +692,34 @@ static bool parse_decimal(const char *s, double *out)
   return true;
 }
 
-#define PLACE_NEAR_ENOUGH 0.3f /* place: metres (across) from the spot that count as there */
-#define PLACE_RETRY 20         /* ... frames between loads of the position while he isn't */
-#define PLACE_MAX 120          /* ... frames before it gives up */
-
-/* place: the line waits until Link is at the spot (load position's first use after a map load may only find his
- * record; the position is loaded again until he's there) */
+/* place: the line waits until Link is at the spot. The place itself is place.h's (shared with the watch log's "put
+ * Link back"), so what the clients drive here and what a row does are the same code. */
 static struct {
-  bool active;
-  double x, y, z, facing;
-  int frames;
-  char said[200];
+  place_job_t place;
+  char    said[200];
 } placing;
 
 static void place_at(double x, double y, double z, double facing, const char *said)
 {
-  position_set(x, y, z, facing);
-  position_load();
-  placing.active = true;
-  placing.x = x, placing.y = y, placing.z = z, placing.facing = facing;
-  placing.frames = 0;
+  place_begin(&placing.place, x, y, z, facing);
   snprintf(placing.said, sizeof(placing.said), "%s", said);
 }
 
 /* once a game frame while a place waits */
 static void place_frame(void)
 {
-  vec3f_t now = { 0 };
-  placing.frames++;
-  if (link_drawn_pos(&now)) {
-    float dx = now.x - (float)placing.x, dz = now.z - (float)placing.z;
-    if (dx * dx + dz * dz <= PLACE_NEAR_ENOUGH * PLACE_NEAR_ENOUGH && !position_busy()) {
-      placing.active = false;
-      result(true, "%s after %d frames", placing.said, placing.frames);
-      return;
-    }
-  }
-  if (placing.frames >= PLACE_MAX) {
-    placing.active = false;
-    result(false, "place: Link not there after %d frames (at %.2f %.2f %.2f)", placing.frames, (double)now.x,
-           (double)now.y, (double)now.z);
+  if (!place_step(&placing.place))
+    return;
+  if (placing.place.ok) {
+    result(true, "%s after %d frames", placing.said, placing.place.frames);
     return;
   }
-  if (placing.frames % PLACE_RETRY == 0 && link_record_status() == REC_READY) {
-    position_set(placing.x, placing.y, placing.z, placing.facing);
-    position_load();
-  }
+  vec3f_t now = { 0 };
+  float facing = 0;
+  if (!place_spot(&now, &facing))
+    now = (vec3f_t){ 0, 0, 0 };
+  result(false, "place: Link not there after %d frames (at %.2f %.2f %.2f)", placing.place.frames, (double)now.x,
+         (double)now.y, (double)now.z);
 }
 
 /* "place <x> <y> <z> [facing]": Link to that spot of this map, as load position does it */
@@ -1344,6 +1330,21 @@ static void run_status(bool held)
          warp && warp[0] ? warp : "-");
 }
 
+/* watchlog / snapshots: on, off, or nothing for the state (debug > replay's switches, watchlog.h, memring.h) */
+static void run_recording(char *args, const char *name, bool *flag, void (*status)(char *, int))
+{
+  char *what = take_word(&args);
+  if (*what && !same(what, "on") && !same(what, "off")) {
+    result(false, "%s: on, off, or nothing for its state", name);
+    return;
+  }
+  if (*what)
+    *flag = same(what, "on");
+  char line[192];
+  status(line, sizeof(line));
+  result(true, "%s", line);
+}
+
 /* --- waiting for the game: wait until, talk ------------------------------------------------------ */
 
 #define UNTIL_DEFAULT 1800  /* frames before wait until / talk give up, unless said */
@@ -1772,6 +1773,25 @@ static void run_line(char *line, bool held)
     result(true, "%s", args);
   } else if (same(verb, "status")) {
     run_status(held);
+  } else if (same(verb, "watchlog")) {
+    run_recording(args, "watchlog", &watchlog_enabled, watchlog_status);
+  } else if (same(verb, "snapshots")) {
+    run_recording(args, "snapshots", &memring_enabled, memring_status);
+  } else if (same(verb, "replay")) { /* debugging the recorder without another build: everything it sees, a line each */
+    static char text[2048];
+    int n = replay_report(text, sizeof(text));
+    for (char *line = text; *line;) {
+      char *end = line;
+      while (*end && *end != '\n')
+        end++;
+      char keep = *end;
+      *end = 0;
+      result(true, "replay: %s", line);
+      if (!keep)
+        break;
+      line = end + 1;
+    }
+    result(n > 0, "replay: %d lines", n);
   } else if (same(verb, "place")) {
     if (args[0] == 'n' && args[1] == 'e' && args[2] == 'a' && args[3] == 'r' && (args[4] == ' ' || !args[4]))
       run_place_near(skip_spaces(args + 4));
@@ -2238,15 +2258,15 @@ static bool waiting(bool held)
   }
   if (spawning.active && spawn_waiting())
     return true;
-  if ((talk.active || placing.active || until.c.kind != U_NONE) && held && !stepping && script_held) {
+  if ((talk.active || placing.place.active || until.c.kind != U_NONE) && held && !stepping && script_held) {
     /* held by this script's own pause: nothing would let the game go, so it ends here rather than never. A hold
      * from frame advance's buttons just pauses it: it goes on when the game does. */
-    const char *what = talk.active ? (talk.choose >= 0 ? "choose" : "talk") : placing.active ? "place" : "until";
-    talk.active = placing.active = false;
+    const char *what = talk.active ? (talk.choose >= 0 ? "choose" : "talk") : placing.place.active ? "place" : "until";
+    talk.active = placing.place.active = false;
     until.c.kind = U_NONE;
     result(false, "%s: the script holds the game (step or run lets it go)", what);
   }
-  if (talk.active || placing.active)
+  if (talk.active || placing.place.active)
     return true;
   if (until.c.kind != U_NONE) {
     if (cond_met(&until.c)) {
@@ -2297,7 +2317,7 @@ static void stop_script(void)
   running = false;
   wait_left = 0;
   talk.active = false;
-  placing.active = false;
+  placing.place.active = false;
   until.c.kind = U_NONE;
   out_line("end (onerr stop)");
 }
@@ -2334,7 +2354,7 @@ void remote_frame(bool held)
     }
     if (talk.active)
       talk_frame();
-    if (placing.active)
+    if (placing.place.active)
       place_frame();
     if (trace_left > 0) { /* this frame's, before any line of it runs */
       trace_line();

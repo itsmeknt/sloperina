@@ -637,6 +637,10 @@ Each of these was tried and verified not to help:
 - Writing the `Sequence_*Pause*` GameData values (`GamePauseRequestCount` at 1 for 2 s, `PreGamePauseRequestCount`
   at 1 for 20 s): nothing happens. They only keep count for the pause graphs (§9.1). **Don't leave one changed**
   (debug > pause research can): at 1, the game's own pause screen and menus would skip their real pause request.
+- Writing the render camera's eye and look-at (`camera` + `0x38`/`+0x44`) from the frame hook, once and then every
+  frame for 90 frames: the writes run (the log shows the hold finishing) and the picture doesn't move, because the
+  game's camera logic and `freecam.c`'s matrix hook write those fields later in the same frame. Steer it through
+  `freecam_steer*` instead (§9.54).
 
 ## 7. How to investigate
 
@@ -2954,3 +2958,118 @@ The timing below is from the unmodified game only; the contact and collision res
   game's own ducking system and resumes seamlessly on unmute. (Note: `Sound::setIgnoreDucking` `main+0x36CEA70` sets
   `[sound+1] |= 1`, which skips both `+0x15C` and `+0x80` for that sound.) `cheats.c` (`CHEAT_MUTE_BGM`) mutes `Bgm`,
   `BgmInsideWorldFolder`, and `DemoBgmDefault` with a 0.05 s fade while leaving fanfares and all SFX audible.
+
+### 9.53 AutoSaveMgr's name for Link's state is the last autosave's, not live (1.1.1; checked in game, 9th December 2026)
+- **Symptom:** a recorder that skipped cutscenes (the replay tab's watch log and snapshot ring, `recordgate.c`) never
+  recorded anything, in a whole session of ordinary play. Its log said `recording: gate=paused why=an event or
+  cutscene … evt=1 state=EvtWait` every few seconds, `gate=on` never.
+- **Cause:** the cutscene test included `savepos_link_state()` (AutoSaveMgr `+0x1DC`, §9.3), whose name starts with
+  `Evt`. That field is **written when the manager autosaves**, so after a loading zone it keeps that moment's state —
+  `EvtWait` — for as long as you play. Seen: the name went `EvtWait` at the frame the map became
+  `KakarikoVillage_Child` and stayed so for 14,000 frames while Link walked about (his drawn position in the same log
+  changed every frame, and `event=-` in 78,752 `status` lines of an earlier session), i.e. no event was running.
+- **Fix:** the gate uses the event manager's own test (`eventskip_running()`, the one **scene > end cutscene** uses) and
+  only reports the AutoSaveMgr name (`evtname=` in its log line). Everything else that pauses it — the game's menus,
+  its pause, a message window, a load or warp, no Link, no SD card — was measured clean in the same log.
+- **Also affected:** flag logging's `link_state` column (§2.8.4's rows) has the same stale value, so a change made in
+  play after a loading zone can read `EvtWait` even though nothing is happening. It is a hint, not a state to test.
+
+### 9.54 The render camera: a write from the frame hook is overwritten in the same frame; freecam's matrix hook is what holds (1.1.1; the negative checked in game, 9th December 2026; the mechanism read from `freecam.c`; the fix not yet checked in game)
+- **Symptom:** the replay tab's **put Link back** (the watch log's rows, then **L**) took him to the row's position
+  and facing, but the picture stayed where it was — although `log.txt` showed the camera hold running its whole 90
+  frames (`replay: the camera's look is the game's again`, `f8594`).
+- **What was measured:** the old code wrote the render camera's eye and look-at (`camera()` + `0x38`/`+0x44`, the
+  fields the overlays read) once on arrival and again every frame for 90 frames. Three different rows were tried from
+  three different spots (`-14.16 99.54 40.84`, `-14.18 99.54 40.79`, `-13.93 99.92 38.58`, all in the same map) and
+  each printed its release line. The picture never moved, so the write ran: only its effect was missing.
+- **Cause:** the camera's eye and look-at are set by the game's own camera logic, and the camera then builds its view
+  matrix in a virtual call (vtable slots 4 and 11, the same function — `freecam.c`'s header comment). `freecam.c` owns
+  that call: while it is on, the object carries a copy of its vtable whose two slots write the eye and look-at (the
+  doubles at `+0x60`/`+0x78`, the floats at `+0x38`/`+0x44`) and then run the game's own matrix function. So the last
+  writer of those fields in a frame runs **after** the game's camera logic, inside the matrix build, and a write from
+  the mod's frame hook — earlier in the frame — is replaced before anything is drawn.
+- **Fix:** `replayplace.c` steers instead of writing, through `freecam_steer_begin` / `freecam_steer` /
+  `freecam_steer_end` — the path the actor placer (`placer.c`) already uses for its own view. The row's eye and
+  look-at are held while the replay menu is open (the menu holds the game's input anyway) and the camera is given back
+  when it closes, so the game's camera state is untouched meanwhile and resumes on the recorded orbit.
+- **Ruled out:** "the hold didn't run" (its release line is in the log, 90 frames after the arrival) and "the row had
+  no camera" (`RP_CAMERA` was set from `watches_camera()`, the box's own camera watch, in the same branch that wrote
+  the fields). Neither was the problem, so the remaining difference was **who writes last**.
+- **To confirm:** the new build logs the pose it steers to (`replay: camera steered to eye … looking at …`); compare
+  it with the camera for the same row (`freecam_eye`, or the box's camera watch while standing there). If the picture
+  follows that pose, the cause above is confirmed; if not, the steer itself needs looking at (a `freecam_steer` that
+  reported success but whose hook isn't on this camera object would be the next thing to rule out).
+- **The steer worked, and the pose was low (first build with it, 9th December 2026):** the picture moved and framed
+  the row's spot, but it sat on the floor. The pose had been *rebuilt* from the camera watch's three numbers: angle and
+  pitch from eye to look-at, distance from eye to **Link's feet**. Rebuilding with `at` set to his feet and
+  `eye = at − distance · (eye→look-at)` drops the eye by the look-at's height above his feet — the look-at is a metre
+  or so up — and leans the view a little. The row now keeps the camera's **own two points** (`watches_camera_look`,
+  the floats at `camera +0x38`/`+0x44` that the overlays read) and the placement steers to them unchanged, so there is
+  no geometry to get wrong. (Cause read from `watches_camera` in `watches.c`; the fix is not yet checked in game.)
+- **First build with the steer (9th December 2026):** the log shows the steer doing what it should — `freecam: on at
+  -15.71 100.95 41.36`, `freecam: render camera 0x214c4c4e58 hooked (vtable main+0x4bf8a88)`,
+  `replay: camera steered to eye -15.68 100.97 41.38 looking at -19.17 100.69 39.90, Link at -19.45 99.31 39.98`,
+  and `freecam: the game's up leans …` (logged *inside* the matrix hook, so the hook ran on that frame). The row's
+  look-at is 1.38 m above Link's feet, i.e. his chest: a sane OoT camera pose. It held 111 frames, until the next row
+  was pressed. So the mechanism starts, hooks and holds; what was **not** measured is what the screen showed, and the
+  hold used to end **the frame the menu closed** — the picture is behind the menu, so closing the menu to look ended
+  it. The hold now lasts while the menu is open **and after it until the player touches the pad** (a button, or a
+  stick pushed; ten frames of grace for the button that closed the menu). On arrival the log also says how far the
+  row's view
+  is from the one on screen (`replay: camera steered from eye … yaw … pitch … to the row's eye … yaw … pitch …, N m
+  apart`), and every 60 frames it reads the camera object back beside the row's pose (`replay: camera held N frames,
+  object reads eye …; the row's eye …`). Together those separate "the object keeps the row's pose and the screen
+  doesn't" from "the object never had it", and say whether a visible jump was even expected.
+- **Ruled out by that log:** the steer not starting, the vtable hook not being installed, the pose being garbage, and
+  the hold being cancelled while the menu is open.
+- **The steer worked, and then the first pad press jumped the camera back (user, 9th December 2026):** the row's view
+  held until the pad was touched, and touching it put the camera back where it had been *before* the menu. Cause:
+  `freecam_steer_end()` → `stop()` writes back the view freecam kept as "the game's" — which `matrix_hook` refreshes
+  every frame from the game's own camera, so it is the camera from before the row, not the row's. Fix: before the steer
+  ends, `memfile_camera_put()` hands the recorded camera state (view + orbit) to the **player camera** and calls the
+  game's own `player_camera_snap` (§9.18), and the steer is held 3 more frames so freecam's saved "game view" is
+  refreshed from the row's; ending then restores the row's view, and the game's camera keeps following Link from there.
+  Logged: `replay: the game's camera takes the row's view …: reads eye … the row's …`.
+- **The 3-frame hand-over didn't take (user, 9th December 2026 — the camera still jumped on the first pad press):** the
+  read-back that "proved" the hand-over read the render camera, which the steer writes every frame, so it could never
+  say what the game's camera had adopted; and the player camera *state* is written by us, so reading it agrees at once
+  and says nothing either. The number that decides a jump is the one `freecam_steer_end` puts back: **the view freecam
+  kept as "the game's"** (its own camera's eye and look-at, refreshed every frame — `freecam_kept_view`,
+  `freecam.h`). The hand-over now writes a memfile's fast-load recipe every frame until *that* view is the row's (up to
+  30 frames): `memfile_camera_put` (view + orbit, with the game's snap) plus, on the first frame,
+  `player_camera_arrive` (`memfile_camera_arrive`) — the game's own "the chase target is Link's new spot, jump to it",
+  which is what an in-place move needs. The pad is handed back at once (`input_freecam_game = false`) so the press isn't
+  swallowed while it settles, and the log prints the kept view beside the row's, so a hand-over that fails says by how
+  much.
+- **Also affected:** any other per-frame write to the render camera's view that expects to hold (`camera` + `0x38`…
+  `+0x8F`); steered or hooked, not written, is the path that works.
+
+### 9.55 Putting Link back at a height: the load stands him on the ground, the controller's setter keeps his height (1.1.1; symptom from the user, 9th December 2026; cause read from `position.c`; fix not yet checked in game)
+- **Symptom:** the replay tab's **put Link back** on a row recorded in mid-air (a jump, a fall, a glide on a cucco)
+  stood him on the ground instead, where he was expected to fall from the row's height — slowly, if he holds a cucco.
+- **Cause (code read):** the placement moves him with `position_set()` + `position_load()`, i.e. `position.c`'s
+  `link_record_move(sx, sy, sz, 0, 0, …)` — the write the dive test uses to drop him from a height (`divetest.c`).
+  The write itself carries the height, but the game's own load settles a standing Link onto the ground: that is what
+  save / load position is for, and a row's height was simply not what that path is being asked to keep.
+- **Fix:** after he is there, `replayplace.c` compares his y with the row's and, if the row was above it by more than
+  5 cm, puts him back with `cct_teleport()` — `OneShotPhysicsCctChangePosition` (`main+0x2900120`, the setter the
+  native collision bypass documents, §8; `memfile.c` uses it for a memfile load's Link, who can be anywhere) — which
+  clears his vertical velocity; the row's own speed is then set, and the game's physics falls him. No ground snap, no
+  per-frame override.
+- **The spot itself was loose (user, 9th December 2026):** the arrival test was the `place` verb's "within 0.3 m
+  across x and z", so a row could be put back a quarter of a metre off. The clients do better: `macro.py` places again
+  until all four numbers read back to `PLACE_RESOLUTION` (1e-4 m, ×1e-6 for a far spot), on the place's own frame. The
+  row now uses that test for x and z (`replayplace.c`'s `close_enough`), re-places up to 8 times with `macro.py`'s
+  nudge on every number, and puts the height back afterwards with `cct_teleport` in either direction — a row in the air
+  falls from it, and one recorded below where he landed is put down to it.
+- **The facing is part of it too (measured, 9th December 2026):** the arrival line showed the spot exact to five
+  decimals but the facing 0.67° off on one row (and exact on the next). `position.c` asks for the whole turn once
+  (`face_saved` → `link_record_turn`) and stops; the game applies a turn over a frame or two. `replayplace.c` now asks
+  for the rest frame by frame through the same call, up to 30 frames, logging what it asked and what was left.
+- **One implementation, not two (9th December 2026):** the row's placement had been a second copy of the verb's place
+  plus the client's loop, written in C, and it drifted from both (0.3 m instead of `macro.py`'s resolution; a nudge of
+  x only; its own retry schedule). It is now `place.c`/`place.h`: **one** place (the verb's), and **one** client loop
+  (`macro.py`'s `_check_place`), with the verb (`remote.c`) and the row (`replayplace.c`) both calling them. The host
+  harness links the real `place.c`, so the verb's own tests now cover the code the row uses.
+- **Logged for the next check:** `replay: Link there after N places …: read … facing …, wanted … facing …`,
+  `replay: height put back at y … (the row's; he was at …)`, then 40 frames of `replay: air N: y … vy … on ground …`.

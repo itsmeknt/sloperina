@@ -9,7 +9,11 @@
 #include "airwall.h"
 #include "enemyhp.h"
 #include "flaglog.h"
+#include "memring.h"
+#include "replayplace.h"
+#include "recordgate.h"
 #include "savebackup.h"
+#include "watchlog.h"
 #include "memview.h"
 #include "binds.h"
 #include "osk.h"
@@ -4706,6 +4710,570 @@ static void build_flaglog(void)
   m_flaglog.footer = 3;
 }
 
+/* debug > replay: what happened before, written to the SD card while you play. Two submenus: the watch box's log
+ * (one row a frame while it changes, with the frame, the input and Link's state, watchlog.h) and the snapshot ring (a
+ * memfile every 15 s of play, the last four kept, memring.h). */
+static menu_t m_replay, m_watchlog, m_snapshots;
+
+static bool get_watch_log(menu_item_t *it)
+{
+  (void)it;
+  return watchlog_enabled;
+}
+
+static void set_watch_log(menu_item_t *it, bool on)
+{
+  (void)it;
+  watchlog_enabled = on;
+}
+
+static bool get_snapshots(menu_item_t *it)
+{
+  (void)it;
+  return memring_enabled;
+}
+
+static void set_snapshots(menu_item_t *it, bool on)
+{
+  (void)it;
+  memring_enabled = on;
+}
+
+static void text_watch_log_status(menu_item_t *it, char *buf, int len)
+{
+  (void)it;
+  watchlog_status(buf, len);
+}
+
+static void text_snapshots_status(menu_item_t *it, char *buf, int len)
+{
+  (void)it;
+  memring_status(buf, len);
+}
+
+/* the menu's choices are a few round numbers; the setting itself can be anything (settings.ini), so a stored value
+ * shows as the choice nearest it, and picking a choice writes that choice */
+static int nearest_choice(const int *values, int n, int value)
+{
+  int best = 0;
+  for (int i = 1; i < n; i++) {
+    int a = values[i] - value, b = values[best] - value;
+    if ((a < 0 ? -a : a) < (b < 0 ? -b : b))
+      best = i;
+  }
+  return best;
+}
+
+/* --- debug > replay > watch log: the box's last rows, a table with the arrows and its scroll bar ----------- */
+
+#define WLOG_ROWS 8        /* rows shown at once */
+/* The box is a table: one shape for every row, its columns at fixed cells. put_col writes characters into cells and
+ * grid = true keeps the game's style on them (as the marker list does); space padding alone doesn't line up in the
+ * game's type, which is narrower than a cell. */
+#define WLOG_COL_FRAME  0
+#define WLOG_COL_X      6
+#define WLOG_COL_Y      13
+#define WLOG_COL_Z      20
+#define WLOG_COL_FACING 27
+#define WLOG_COL_HS     33
+#define WLOG_COL_VY     39
+#define WLOG_COL_ACT    45
+#define WLOG_COL_ZR     50
+#define WLOG_COL_INPUT  54
+#define WLOG_W_FRAME    6   /* the game's frame: 2 to 6 digits */
+#define WLOG_W_NUM      7   /* x, y or z at two decimals ("-27.18"; past 999 it keeps one) */
+#define WLOG_W_FACING   4   /* whole degrees, 0 = +z ("-180") */
+#define WLOG_W_HS       6   /* across ("-6.12"; past 100 it keeps one decimal) */
+#define WLOG_W_VY       6   /* up or down ("-8.55") */
+#define WLOG_W_ACT      3   /* his main action id ("134") */
+#define WLOG_W_ZR       3   /* the item on ZR, or "-" */
+#define WLOG_W_INPUT    WATCHLOG_INPUT_COLS /* what the pad did (watchlog.h says how it is fitted) */
+#define WLOG_W          (WLOG_COL_INPUT + WLOG_W_INPUT) /* the line's 60 cells */
+
+static int wlog_top; /* how many rows are scrolled past */
+
+static void put_col(char *line, int line_len, int at, int width, const char *text); /* with the marker list, below */
+
+/* s into a field `width` wide, cut with ".." when it's longer */
+static void fit_text(char *out, int width, const char *s)
+{
+  int n = (int)strlen(s);
+  if (width < 3) {
+    out[0] = 0;
+    return;
+  }
+  if (n <= width) {
+    snprintf(out, (size_t)width + 1, "%s", s);
+    return;
+  }
+  snprintf(out, (size_t)width + 1, "%.*s..", width - 2, s);
+}
+
+/* the window on the rows kept in range, and the scroll bar beside them told where it is */
+static void wlog_window(void)
+{
+  int count = watchlog_line_count();
+  wlog_top = clamp_int(wlog_top, 0, max_top(count, WLOG_ROWS));
+  m_watchlog.inner_items = count > WLOG_ROWS ? count : WLOG_ROWS;
+  m_watchlog.inner_top = wlog_top;
+}
+
+/* The columns' names, over the rows, at the cells their values start at. Each word has at least two blank cells
+ * before it: in a grid row the game's type is set a character a cell, but nativeui only puts a word back on its own
+ * cell when two spaces come before it (or the word is a number, a single character, or hex) — with one space, "hs",
+ * "act" and "input" drift along with the word before them. The columns are set wide enough for that, and only "frm"
+ * is short of "frame": the ten columns and the two spaces are all 60 cells hold. */
+static void text_wlog_heading(menu_item_t *it, char *buf, int len)
+{
+  (void)it;
+  char row[WLOG_W + 1];
+  memset(row, ' ', WLOG_W);
+  row[WLOG_W] = 0;
+  put_col(row, WLOG_W, WLOG_COL_FRAME, WLOG_W_FRAME, T("frm"));
+  put_col(row, WLOG_W, WLOG_COL_X, WLOG_W_NUM, "x");
+  put_col(row, WLOG_W, WLOG_COL_Y, WLOG_W_NUM, "y");
+  put_col(row, WLOG_W, WLOG_COL_Z, WLOG_W_NUM, "z");
+  put_col(row, WLOG_W, WLOG_COL_FACING, WLOG_W_FACING + 1, T("face"));
+  put_col(row, WLOG_W, WLOG_COL_HS, WLOG_W_HS, T("hs"));
+  put_col(row, WLOG_W, WLOG_COL_VY, WLOG_W_VY, T("vy"));
+  put_col(row, WLOG_W, WLOG_COL_ACT, WLOG_W_ACT + 1, T("act"));
+  put_col(row, WLOG_W, WLOG_COL_ZR, WLOG_W_ZR, T("zr"));
+  put_col(row, WLOG_W, WLOG_COL_INPUT, WLOG_W_INPUT, T("input"));
+  snprintf(buf, len, "%s", row);
+}
+
+/* it->data: -1 the up arrow (saying which rows show), 1 the down arrow */
+static void text_wlog_arrow(menu_item_t *it, char *buf, int len)
+{
+  wlog_window();
+  int count = watchlog_line_count();
+  int last = wlog_top + WLOG_ROWS < count ? wlog_top + WLOG_ROWS : count;
+  if (it->data < 0)
+    snprintf(buf, len, "%c  %d-%d / %d", GFX_ICON_UP, count ? wlog_top + 1 : 0, last, count);
+  else
+    snprintf(buf, len, "%c", GFX_ICON_DOWN);
+}
+
+static void wlog_scroll(menu_item_t *it, int part)
+{
+  wlog_top = clamp_int(wlog_top + (int)it->data, 0, max_top(watchlog_line_count(), WLOG_ROWS));
+  wlog_window();
+}
+
+static void act_wlog_top(menu_item_t *it)
+{
+  (void)it;
+  wlog_top = 0;
+  wlog_window();
+}
+
+static void act_wlog_bottom(menu_item_t *it)
+{
+  (void)it;
+  wlog_top = max_top(watchlog_line_count(), WLOG_ROWS);
+  wlog_window();
+}
+
+static void add_wlog_arrow(int dir)
+{
+  menu_item_t *arrow = menu_add_action(&m_watchlog, "", 0, dir);
+  if (!arrow)
+    return;
+  arrow->text = text_wlog_arrow;
+  arrow->cursor = arrow_cursor;
+  arrow->press = wlog_scroll;
+  arrow->press_repeat = true;
+  arrow->indent = 0; /* outside the table, not a row of it (the rows are indented, the scroll bar beside them) */
+  arrow->hint = dir < 0 ? "L: scroll to newer (held: keeps going)" : "L: scroll to older (held: keeps going)";
+}
+
+/* it->data: the row */
+static void text_wlog_row(menu_item_t *it, char *buf, int len)
+{
+  if (it->data == 0)
+    wlog_window();
+  const watchlog_line_t *line = watchlog_line(wlog_top + (int)it->data);
+  if (!line && wlog_top == 0 && it->data == 0) {
+    snprintf(buf, len, "%s", T("(nothing recorded yet)"));
+    return;
+  }
+  if (!line) {
+    buf[0] = 0;
+    return;
+  }
+  char row[WLOG_W + 1], frame[WLOG_W_FRAME + 1];
+  memset(row, ' ', WLOG_W);
+  row[WLOG_W] = 0;
+  /* left-aligned at each column's cell: a number is drawn from its first character's cell, so only that end lines
+   * up between rows (the marker list is left-aligned for the same reason) */
+  snprintf(frame, sizeof(frame), "%u", (unsigned)line->frame);
+  put_col(row, WLOG_W, WLOG_COL_FRAME, WLOG_W_FRAME, frame);
+  put_col(row, WLOG_W, WLOG_COL_X, WLOG_W_NUM, line->x);
+  put_col(row, WLOG_W, WLOG_COL_Y, WLOG_W_NUM, line->y);
+  put_col(row, WLOG_W, WLOG_COL_Z, WLOG_W_NUM, line->z);
+  put_col(row, WLOG_W, WLOG_COL_FACING, WLOG_W_FACING, line->facing);
+  put_col(row, WLOG_W, WLOG_COL_HS, WLOG_W_HS, line->hs);
+  put_col(row, WLOG_W, WLOG_COL_VY, WLOG_W_VY, line->vy);
+  put_col(row, WLOG_W, WLOG_COL_ACT, WLOG_W_ACT, line->act);
+  put_col(row, WLOG_W, WLOG_COL_ZR, WLOG_W_ZR, line->zr);
+  put_col(row, WLOG_W, WLOG_COL_INPUT, WLOG_W_INPUT, line->input);
+  snprintf(buf, len, "%s", row);
+}
+
+/* the sizes a file may reach; nothing is deleted, the next file starts beside it */
+static const int wlog_sizes[] = { 1, 2, 5, 10, 25, 50, 100 };
+static const char *const wlog_size_names[] = { "1 MB", "2 MB", "5 MB", "10 MB", "25 MB", "50 MB", "100 MB" };
+#define WLOG_SIZES ((int)(sizeof(wlog_sizes) / sizeof(*wlog_sizes)))
+
+static int get_wlog_size(menu_item_t *it)
+{
+  (void)it;
+  return nearest_choice(wlog_sizes, WLOG_SIZES, watchlog_file_mb);
+}
+
+static void set_wlog_size(menu_item_t *it, int choice)
+{
+  (void)it;
+  watchlog_file_mb = wlog_sizes[choice < 0 ? 0 : choice >= WLOG_SIZES ? WLOG_SIZES - 1 : choice];
+}
+
+/* L on a row: Link back where it had him (replayplace.h). The menu stays open — the placement goes on (it retries for
+ * itself and says where it got to in the log), so several rows can be tried one after another. */
+static void act_wlog_row(menu_item_t *it)
+{
+  const watchlog_line_t *line = watchlog_line(wlog_top + (int)it->data); /* the row shown, not the window's first */
+  if (!line)
+    return;
+  if (!(line->place.known & RP_POS)) {
+    gfx_notice(T("that row hasn't Link's position"));
+    return;
+  }
+  switch (replay_place_start(&line->place)) {
+    case RP_OK: break; /* the menu stays open: it says where it got to in the log */
+    case RP_BUSY: gfx_notice(T("a position load or a memfile is under way")); break;
+    case RP_OTHER_MAP: gfx_notice(T("that row was in another map")); break;
+    case RP_NO_LINK: gfx_notice(T("Link isn't there to move")); break;
+  }
+}
+
+static void build_watchlog(void)
+{
+  menu_init(&m_watchlog, "watch log", WLOG_ROWS + 11);
+  menu_item_t *on = menu_add_check(&m_watchlog, "enabled", get_watch_log, set_watch_log, 0);
+  if (on) {
+    on->hint = "a row a frame while the watch box changes: the frame, the input and Link's state, to watchlog/";
+    on->log_label = "watch log:";
+  }
+  menu_item_t *size = menu_add_option(&m_watchlog, "log size", WLOG_SIZES, wlog_size_names, get_wlog_size,
+                                      set_wlog_size, 0);
+  if (size) {
+    size->hint = "how big a file gets before a new one starts beside it: every session has its own folder, and no "
+                 "file is ever deleted";
+    size->log_label = "log size:";
+  }
+  menu_add_heading(&m_watchlog, "recorded");
+  menu_item_t *heading = menu_add_text(&m_watchlog, text_wlog_heading, 0);
+  if (heading) {
+    heading->indent = 1;        /* as the rows */
+    heading->grid = true;       /* a character a cell: the columns line up in the game's type too */
+    heading->squeeze_from = 1;  /* ... and each cell the game's type's width: unsqueezed, the type's letters sit a
+                                 * whole wide cell apart ("f  a  c  e") */
+  }
+  add_wlog_arrow(-1);
+  m_watchlog.inner_first = m_watchlog.n_items;
+  for (int row = 0; row < WLOG_ROWS; row++) {
+    menu_item_t *line = menu_add_action(&m_watchlog, "", act_wlog_row, row); /* L: put Link back there */
+    if (line) {
+      line->text = text_wlog_row;
+      line->indent = 1;
+      line->grid = true;
+      line->squeeze_from = 1; /* as the heading (the marker list's rows do the same) */
+      line->hint = "L: put Link back where this row had him: his position, facing, camera and speed, as load "
+                   "position moves him (so it takes the saved position too)";
+      line->log_label = "";
+    }
+  }
+  m_watchlog.inner_rows = m_watchlog.n_items - m_watchlog.inner_first;
+  m_watchlog.inner_items = WLOG_ROWS;
+  add_wlog_arrow(1);
+  menu_item_t *top = menu_add_action(&m_watchlog, "scroll to top", act_wlog_top, 0);
+  if (top) {
+    top->hint = "the newest rows";
+    top->log_label = "";
+  }
+  menu_item_t *bottom = menu_add_action(&m_watchlog, "scroll to bottom", act_wlog_bottom, 0);
+  if (bottom) {
+    bottom->hint = "the oldest rows kept";
+    bottom->log_label = "";
+  }
+  menu_add_return(&m_watchlog);
+  menu_add_text(&m_watchlog, text_watch_log_status, 0);
+  m_watchlog.footer = 1;
+}
+
+/* --- debug > replay > snapshots: the last eight, with load and save -------------------------------------- */
+
+/* A snapshot's row: "<n> <map> <when> <x> <y> <z> <face> load  save", the two buttons on the same cells on every
+ * row. Where it is, and when, rather than how long until it is pushed out (that is the ring's 8 x the interval, in
+ * the line under the rows). The snapshot is its own thing (a file in memfile-ring/): load reads it without any memfile
+ * slot, and save is how it moves into the user's five (it asks which). */
+#define SNAP_ROWS MEMRING_KEEP /* 8: the ring memring.h keeps */
+#define SNAP_MAP_W 9
+enum { SNAP_PART_LOAD, SNAP_PART_SAVE, SNAP_PARTS };
+/* number, map, when, x, y, z, facing, and the two buttons after a space */
+/* "<n>  <map 16>  <age 10>  load  save to slot": each field has two blank cells before it, which is what keeps a
+ * word on its own cell in the game's type (nativeui), and "load" starts at cell 33 */
+#define SNAP_LOAD_COL  (1 + 2 + SNAP_MAP_W + 2 + 10 + 2)
+static const char *const snap_hints[SNAP_PARTS] = {
+  [SNAP_PART_LOAD] = "L: load this memfile as it is (its own, no memfile slot is used)",
+  [SNAP_PART_SAVE] = "L: save this memfile into one of the five memfile slots (asks which)",
+};
+
+/* "<n> (empty)", or the slot itself */
+static void text_snapshot_slot(menu_item_t *it, char *buf, int len)
+{
+  int i = (int)it->data;
+  memring_slot_t slot;
+  if (!memring_slot(i, &slot)) {
+    snprintf(buf, len, "%d %s", i + 1, T("(empty)"));
+    return;
+  }
+  char map[SNAP_MAP_W + 1], when[16];
+  fit_text(map, SNAP_MAP_W, slot.map[0] ? slot.map : "?");
+  /* "180f ago": the game's own frames since it was taken, counted only while the world runs, so a menu, a pause or a
+   * dialogue doesn't age one. Its clock time, countdown and where Link was are in remote control's `replay`. */
+  snprintf(when, sizeof(when), T("%uf ago"), slot.ago_f > 99999 ? 99999 : slot.ago_f);
+  snprintf(buf, len, "%d  %-*s  %-10s  %s  %s", i + 1, SNAP_MAP_W, map, when, T("load"), T("save to slot"));
+}
+
+static bool snapshot_cursor(menu_item_t *it, const char *line, int *start, int *len)
+{
+  const char *load = T("load"), *save = T("save to slot");
+  if (it->part == SNAP_PART_SAVE) {
+    *start = SNAP_LOAD_COL + (int)strlen(load) + 2; /* two blank cells between the buttons */
+    *len = (int)strlen(save);
+  } else {
+    *start = SNAP_LOAD_COL;
+    *len = (int)strlen(load);
+  }
+  return true;
+}
+
+/* the picker's rows: the five memfile slots, each saying what it holds now */
+static menu_t m_snapshot_slot;
+static int snapshot_saving = -1; /* the snapshot the picker is for, or -1 */
+
+static void text_snapshot_slot_row(menu_item_t *it, char *buf, int len)
+{
+  memfile_slot_text((int)it->data, buf, len); /* "2: KakarikoVillage_Child (child)" or "2: empty" */
+}
+
+static void act_snapshot_slot(menu_item_t *it)
+{
+  memring_slot_t slot;
+  int s = (int)it->data;
+  if (snapshot_saving >= 0 && memring_slot(snapshot_saving, &slot)) {
+    if (memfile_import_at(slot.path, s))
+      gfx_logf(TF("snapshot saved to memfile %d"), s + 1);
+    /* memfile.c says why if it couldn't */
+  }
+  snapshot_saving = -1;
+  menu_back();
+}
+
+/* the picker, made again each time so the slots' names are what they are now */
+static void build_snapshot_slot(void)
+{
+  menu_reset(&m_snapshot_slot);
+  for (int s = 0; s < MEMFILE_SLOTS; s++) {
+    menu_item_t *row = menu_add_action(&m_snapshot_slot, "", act_snapshot_slot, s);
+    if (!row)
+      break;
+    row->text = text_snapshot_slot_row;
+    row->hint = "L: save the snapshot into this memfile slot (the slot's own is replaced)";
+    row->log_label = "";
+  }
+  menu_add_return(&m_snapshot_slot);
+}
+
+/* load: the snapshot as it is, from its own file, no memfile slot touched (memfile_load_file); save to slot: asks
+ * which of the five, then keeps it there (memfile_import_at) */
+static void snapshot_press(menu_item_t *it, int part)
+{
+  memring_slot_t slot;
+  if (!memring_slot((int)it->data, &slot))
+    return; /* an empty slot: its row can't be reached (it's a text line) */
+  if (part == SNAP_PART_SAVE) {
+    snapshot_saving = (int)it->data;
+    build_snapshot_slot();
+    menu_goto(&m_snapshot_slot);
+    return;
+  }
+  if (memfile_load_file(slot.path))
+    menu_close(); /* so the load can be watched */
+}
+
+/* the intervals the menu offers (settings.ini takes any number of seconds) */
+/* the game's own frames: 60, 180, 300, 600, 900 (15 s), 1800, 3600, 7200 and 18000 (300 s) */
+static const int snap_intervals[] = { 60, 180, 300, 600, 900, 1800, 3600, 7200, 18000 };
+static const char *const snap_interval_names[] = { "60 f", "180 f", "300 f", "600 f", "900 f (15 s)", "1800 f (30 s)",
+                                                   "3600 f (60 s)", "7200 f (120 s)", "18000 f (300 s)" };
+#define SNAP_INTERVALS ((int)(sizeof(snap_intervals) / sizeof(*snap_intervals)))
+static char snap_hint[128], every_hint[128];
+
+static int interval_now(void)
+{
+  return memring_interval_f < 1 ? 1 : memring_interval_f > 3600 * GAME_FPS ? 3600 * GAME_FPS : memring_interval_f;
+}
+
+static int get_snap_interval(menu_item_t *it)
+{
+  (void)it;
+  return nearest_choice(snap_intervals, SNAP_INTERVALS, memring_interval_f);
+}
+
+static void set_snap_interval(menu_item_t *it, int choice)
+{
+  (void)it;
+  memring_interval_f = snap_intervals[choice < 0 ? 0 : choice >= SNAP_INTERVALS ? SNAP_INTERVALS - 1 : choice];
+}
+
+static void build_snapshots(void);      /* fills the slots in from memring.c's ring */
+static uint32_t snapshots_version;      /* the ring version the menu was made from */
+static bool snapshots_built;
+static menu_t m_snapshots;
+
+void replay_sync(void)
+{
+  if (!snapshots_built || memring_version() == snapshots_version)
+    return;
+  build_snapshots();
+}
+
+/* the slots fill in as snapshots are taken, so the submenu is made again then (replay_sync), the cursor kept */
+static void build_snapshots(void)
+{
+  int selected = m_snapshots.n_items ? m_snapshots.selected : 0;
+  if (!snapshots_built) {
+    menu_init(&m_snapshots, "snapshots", SNAP_ROWS + 5);
+    menu_init(&m_snapshot_slot, "save this memfile to", MEMFILE_SLOTS + 1);
+    m_snapshot_slot.parent = &m_snapshots; /* return brings the list back */
+    snapshots_built = true;
+  }
+  snapshots_version = memring_version();
+  menu_reset(&m_snapshots);
+  menu_item_t *on = menu_add_check(&m_snapshots, "enabled", get_snapshots, set_snapshots, 0);
+  if (on) {
+    snprintf(snap_hint, sizeof(snap_hint), TF("a memfile every %d frames of play (%d s), the last %d kept, to "
+                                              "memfile-ring/"), interval_now(), interval_now() / GAME_FPS, (int)SNAP_ROWS);
+    on->hint = snap_hint;
+    on->log_label = "snapshots:";
+  }
+  menu_item_t *every = menu_add_option(&m_snapshots, "interval", SNAP_INTERVALS, snap_interval_names,
+                                       get_snap_interval, set_snap_interval, 0);
+  if (every) {
+    snprintf(every_hint, sizeof(every_hint), TF("the game's frames between them: %d x %d f = %d s of game kept"),
+             (int)SNAP_ROWS, interval_now(), (int)SNAP_ROWS * interval_now() / GAME_FPS);
+    every->hint = every_hint;
+    every->log_label = "snapshot interval:";
+  }
+  for (int i = 0; i < SNAP_ROWS; i++) {
+    memring_slot_t slot;
+    if (!memring_slot(i, &slot)) {
+      menu_item_t *empty = menu_add_text(&m_snapshots, text_snapshot_slot, i);
+      if (empty) {
+        empty->plain = true;
+        empty->squeeze_from = 2; /* as the rows */
+        empty->hint = "nothing here yet: it fills 15 s of play after the switch is turned on";
+      }
+      continue;
+    }
+    menu_item_t *row = menu_add_action(&m_snapshots, "", 0, i);
+    if (!row)
+      break;
+    row->text = text_snapshot_slot;
+    row->n_parts = SNAP_PARTS;
+    row->press = snapshot_press;
+    row->part_hints = snap_hints;
+    row->cursor = snapshot_cursor;
+    row->grid = true;        /* a character a cell: the buttons are in the same columns on every row */
+    row->squeeze_from = 2;   /* ... and a game cell each, or the type's letters sit a wide cell apart */
+    row->hint = snap_hints[SNAP_PART_LOAD];
+    row->log_label = "";
+  }
+  menu_add_return(&m_snapshots);
+  menu_add_text(&m_snapshots, text_snapshots_status, 0);
+  m_snapshots.footer = 1;
+  m_snapshots.selected = clamp_int(selected, 0, m_snapshots.n_items ? m_snapshots.n_items - 1 : 0);
+  menu_refresh(&m_snapshots); /* and off it if that is an empty slot's line, which can't be chosen */
+}
+
+/* remote "replay": the gate and both records, a line each, for fixing them without another build */
+static size_t add_report_line(char *out, size_t len, size_t used, const char *line)
+{
+  size_t n = strlen(line);
+  if (used + n + 2 > len)
+    return used;
+  memcpy(out + used, line, n);
+  used += n;
+  out[used++] = '\n';
+  out[used] = 0;
+  return used;
+}
+
+int replay_report(char *out, int len)
+{
+  int lines = 0;
+  size_t used = 0;
+  char line[300];
+  if (!out || len < 2)
+    return 0;
+  out[0] = 0;
+  recordgate_report(line, sizeof(line));
+  used = add_report_line(out, (size_t)len, used, line), lines++;
+  watchlog_report(line, sizeof(line));
+  used = add_report_line(out, (size_t)len, used, line), lines++;
+  for (int i = 0; i < 3; i++) {
+    const watchlog_line_t *row = watchlog_line(i);
+    if (!row)
+      snprintf(line, sizeof(line), "log row %d: -", i);
+    else
+      snprintf(line, sizeof(line), "log row %d: f%u at %s %s %s facing %s hs %s vy %s act %s zr %s, input %s", i,
+               (unsigned)row->frame, row->x, row->y, row->z, row->facing, row->hs, row->vy, row->act, row->zr,
+               row->input);
+    used = add_report_line(out, (size_t)len, used, line), lines++;
+  }
+  memring_report(line, sizeof(line));
+  used = add_report_line(out, (size_t)len, used, line), lines++;
+  for (int i = 0; i < SNAP_ROWS; i++) {
+    memring_slot_t slot;
+    if (!memring_slot(i, &slot))
+      snprintf(line, sizeof(line), "snapshot %d: empty", i + 1);
+    else
+      snprintf(line, sizeof(line), "snapshot %d: ring-%04d.szm %s %s, %uf ago, left %uf, at %.2f %.2f %.2f facing %.0f",
+               i + 1, slot.number, slot.clock, slot.map, slot.ago_f, slot.left_f, (double)slot.x, (double)slot.y,
+               (double)slot.z, (double)slot.facing_deg);
+    used = add_report_line(out, (size_t)len, used, line), lines++;
+  }
+  if (used)
+    out[used - 1] = 0; /* the last line has no newline after it */
+  return lines;
+}
+
+static void build_replay(void)
+{
+  build_watchlog();
+  build_snapshots();
+  menu_init(&m_replay, "replay", 3);
+  menu_item_t *log = menu_add_submenu(&m_replay, "watch log", &m_watchlog);
+  if (log)
+    log->hint = "the watch box's own log, with the frame, the input and Link's state: a row a frame while it changes";
+  menu_item_t *shots = menu_add_submenu(&m_replay, "snapshots", &m_snapshots);
+  if (shots)
+    shots->hint = "a memfile every 15 s of play, the last four kept: load one, or keep it in a memfile slot";
+  menu_add_return(&m_replay);
+}
+
 static void act_dive_test(menu_item_t *it)
 {
   divetest_toggle((int)it->data);
@@ -5075,6 +5643,7 @@ static void build_debug(void)
 {
   build_pause_research();
   build_flaglog();
+  build_replay();
   menu_init(&m_debug, "debug", 12);
   menu_item_t *freecam = menu_add_check(&m_debug, "free camera", get_freecam, set_freecam, 0);
   if (freecam) /* no hint: its controls are in its own bar while it's on */
@@ -5091,6 +5660,9 @@ static void build_debug(void)
   menu_add_submenu(&m_debug, "memory", &memview_menu);
   menu_add_submenu(&m_debug, "pause research", &m_pause_research);
   menu_add_submenu(&m_debug, "flag logging", &m_flaglog);
+  menu_item_t *replay = menu_add_submenu(&m_debug, "replay", &m_replay);
+  if (replay)
+    replay->hint = "what happened before: the watch box's log and the last minute of snapshots, on the SD card";
   menu_add_submenu(&m_debug, "log", &m_log);
   menu_add_submenu(&m_debug, "story", &m_story);
   menu_item_t *to_title = menu_add_action(&m_debug, "return to title screen", act_return_to_title, 0);

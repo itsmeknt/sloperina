@@ -16,6 +16,10 @@ bool freecam_steer_begin(double eye_now[3], double at_now[3]);
 void freecam_steer(const double eye[3], const double at[3]);
 void freecam_steer_end(void);
 bool freecam_steering(void);
+/* The view freecam keeps as *the game's* while it is on (its own camera's eye and look-at, refreshed every frame,
+ * and what freecam_steer_end puts back). That is the number that decides whether ending a steer jumps: if it is not
+ * the view on screen, the steer's end shows the game's camera instead of that one. False if none was kept yet. */
+bool freecam_kept_view(double eye[3], double at[3]);
 /* R3 in the free camera, the explorer or the actor placer: their own drawing hidden (controls bar, beam, panel) */
 extern bool freecam_ui_hidden;
 /* where the camera is (its eye, as its panel shows); false while it's off */
