@@ -10,6 +10,7 @@
 #include "features/debug/frametrace.hpp"
 #include "features/debug/freecam.hpp"
 #include "features/debug/memview.hpp"
+#include "features/debug/objectorder.hpp"
 #include "features/debug/physdump.hpp"
 #include "features/debug/placer.hpp"
 #include "features/link/age.hpp"
@@ -47,7 +48,7 @@ namespace gz::app {
 namespace {
 
 // Registration order defines the menu item & submenu sequence.
-constinit const std::array<Feature*, 39> kRegistry{
+constinit const std::array<Feature*, 40> kRegistry{
     &features::g_cheats,
     &features::g_inventory,
     &features::g_watches,
@@ -87,6 +88,7 @@ constinit const std::array<Feature*, 39> kRegistry{
     &features::g_title,
     &features::g_frametrace,
     &features::g_physdump,
+    &features::g_objectorder,
 };
 
 using K = FrameStepKind;
@@ -98,7 +100,7 @@ using K = FrameStepKind;
 // settings, the log and the flag log's second pass after them. Of the last four only the memory
 // viewer has frame work (its arrow kept on its row).
 // Only the cucco test and the flag log have end-of-frame work.
-constinit const std::array<FrameStep, 44> kFrameOrder{{
+constinit const std::array<FrameStep, 45> kFrameOrder{{
     {K::Frame, &features::g_actors_menu},
     {K::Frame, &features::g_placer},
     {K::Frame, &features::g_voidmap},
@@ -107,6 +109,7 @@ constinit const std::array<FrameStep, 44> kFrameOrder{{
     {K::Frame, &features::g_hitview},
     {K::Frame, &features::g_drownview},
     {K::Frame, &features::g_trail},
+    {K::Frame, &features::g_objectorder},
     {K::Frame, &features::g_airwall},
     {K::Frame, &features::g_enemyhp},
     {K::Frame, &features::g_debuginfo},

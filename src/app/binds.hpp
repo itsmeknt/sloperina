@@ -80,6 +80,7 @@ enum class Command : u8 {
   ResetJs,
   Title,
   Freecam,
+  AdvancedLogs,
   Count,
 };
 
@@ -161,6 +162,9 @@ inline constexpr std::array<CommandMeta, kCommandCount> kCommandMeta = {{
      kBindNone},
     {Command::Freecam, "bind_freecam", "free camera on/off", CommandGroup::Debug, false, false,
      pack_bind(btn_idx::R, btn_idx::RsUp)},
+    // The fourth R + d-pad: in play d-left is free (return's is only the menu's, enabled while it's open).
+    {Command::AdvancedLogs, "bind_advanced_logs", "advanced logs recording on/off",
+     CommandGroup::Debug, false, false, pack_bind(btn_idx::R, btn_idx::DLeft)},
 }};
 
 // Every row's id must match its index: lookups index kCommandMeta by Command directly.

@@ -192,7 +192,7 @@ src/
 │   ├── remote_menu.hpp / .cpp    # Menu navigation & inspection remote commands
 │   └── remote_debug.hpp / .cpp   # Memory/actor/debug inspection remote commands
 │
-├── features/                     # Layer 5: Self-contained bolt-on features (39 registered)
+├── features/                     # Layer 5: Self-contained bolt-on features (40 registered)
 │   ├── registry.cpp              # Single registry of all 39 enabled Feature instances, and the frame's order (frame_order())
 │   ├── link/
 │   │   ├── cheats.hpp / .cpp     # Infinite HP/MP/rupees/ammo, 2x speed, mute BGM
@@ -243,7 +243,8 @@ src/
 │       ├── frametrace.hpp / .cpp # NVN frame command stream trace
 │       ├── physdump.hpp / .cpp   # Havok physics world dump to SD
 │       ├── divetest.hpp / .cpp   # Automated water dive depth test
-│       └── cuccotest.hpp / .cpp  # Automated Cucco drowning test
+│       ├── cuccotest.hpp / .cpp  # Automated Cucco drowning test
+│       └── objectorder.hpp / .cpp # Object order log (OORD v7) to SD
 │
 ├── third_party/                  # Unmodified C third-party libs (compiled as C, wrapped in game/render)
 │   ├── stb_truetype.h
@@ -254,7 +255,7 @@ src/
 └── host/                         # Layer 6: Host build utilities
     └── mkips.cpp                 # IPS32 patch generator (reads game/builds.hpp directly; no awk script!)
 
-tests/                            # Real C++23 host unit tests (14 suites linking core/ + game/ + app/ + features/)
+tests/                            # Real C++23 host unit tests (15 suites linking core/ + game/ + app/ + features/)
 ├── fakes/                        # fake_fs.hpp, fake_got.hpp, fake_log.hpp, fake_svc.hpp, host_sdfs_stub.cpp, host_stubs.cpp
 ├── golden/                       # expected output: test_memfile_szm_golden's .szm files (rewriting them: §3.6)
 ├── test_core.cpp
@@ -393,7 +394,7 @@ Concrete freestanding, NVN, and architectural notes to keep in mind for ongoing 
   - All Layer 5 features access guest memory and build offsets through `game::active_env()` (zero direct `platform::safe_mem()` calls in `src/features/`), `GameData` provides `consteval GdField<T>` typed handles, and `BuildOffsets` uses `ReqOff`/`OptOff` so missing offsets are a `consteval` compile error for both `1.0.0` and `1.1.1`.
   - Layer 3 (`render/nvn_hook`) exposes `NvnTraceHooks` for `features/debug/frametrace`, and Layer 4 (`app/feature`) exposes optional `on_module_init`, `on_input(InputArbitrator&)`, `on_frame_end()`, and `on_ui_frame()` hooks — no `L3 -> L5` dependency, and `L4 -> L5` only where the frame loop and remote control name a feature (see the note under 1.3).
   - `platform::IFileSystem` path joining with Horizon mount prefixes (e.g. `"save:"`) must always insert `'/'` (`"save:/child"`, not `"save:child"`).
-  - Each practice/debug capability is a single-responsibility bolt-on `Feature` (39 total registered in `src/features/registry.cpp`), with `SmallFn<Sig, 24>` / `SmallAction<24>` powering zero-heap menu callbacks, `ChoiceData` enum overloads, and dynamic `on_enter` pages; `memfile` is split into 5 files (`memfile`, `memfile_szm`, `memfile_actors`, `memfile_camera`, `memfile_browser`).
+  - Each practice/debug capability is a single-responsibility bolt-on `Feature` (40 total registered in `src/features/registry.cpp`), with `SmallFn<Sig, 24>` / `SmallAction<24>` powering zero-heap menu callbacks, `ChoiceData` enum overloads, and dynamic `on_enter` pages; `memfile` is split into 5 files (`memfile`, `memfile_szm`, `memfile_actors`, `memfile_camera`, `memfile_browser`).
 - **Dual remote protocol support:** `src/app/remote.cpp` supports both `tools/remote.py`'s `sd:/sloperinaGZ/remote/cmd.txt` -> `out.txt` (`id <tag>`, `<frame> <tag> <line> ok|err ...`, `<frame> <tag> end`) and direct `sd:/sloperinaGZ/remote_cmd.txt` -> `remote_out.txt`.
 - **Generated tables & host test caching:** Generated C11 tables live in `src/game/generated/` with C++23 `std::span` adapters (`gz::game::data::*`), `tools/gendata.py` and `tools/actornames.py` emit there directly, and `GD_STR_*` constants live in `data.h` to avoid circular header dependencies. `Makefile` tracks header dependencies via `-MMD -MP`, caches shared host library objects (`.SECONDARY: $(HOST_LIB_OBJS)`) into `obj/host_lib/libhost.a`, and links each of the 14 unit test binaries against the archive.
 

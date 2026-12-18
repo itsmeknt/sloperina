@@ -2954,3 +2954,23 @@ The timing below is from the unmodified game only; the contact and collision res
   game's own ducking system and resumes seamlessly on unmute. (Note: `Sound::setIgnoreDucking` `main+0x36CEA70` sets
   `[sound+1] |= 1`, which skips both `+0x15C` and `+0x80` for that sound.) `features/link/cheats.cpp` (`Cheat::MuteBgm`) mutes `Bgm`,
   `BgmInsideWorldFolder`, and `DemoBgmDefault` with a 0.05 s fade while leaving fanfares and all SFX audible.
+
+### 9.53 Object order log (OORD v7, ported to C++23; 1.1.1)
+- `features/debug/objectorder.cpp` is the C++23 port of `sloperina`'s object-order recorder (OORD v7,
+  `docs/FINDINGS.md` 9.53–9.58 in that tree). The binary format is unchanged, so `tools/object_order_read.py`
+  reads both trees' logs.
+- Menu: **debug > advanced logs** (start/stop and an **object_order** checkbox); remote `advanced_logs
+  [status | on [name] | off | object_order on|off]`; bind `Command::AdvancedLogs` (R + d-left by default,
+  `bind_advanced_logs` in settings.ini). It writes `sloperinaGZ/object-order/<map>_<date>_<time>.bin` (streamed
+  from a 16384-record `.bss` ring, 72-byte records, 108-byte header, END record). The trajectory physics part of the
+  old unified collision-log front is not ported yet.
+- Records: ARM, LOAD, ACTOR_ADD/ACTOR_DEL/ACTOR_PHIVE, BODY_ADD/BODY_DEL, OWNER, BODY_META, SHAPE/SHAPE_INST,
+  MESH (floor/wall/ceiling areas), MESH_ORDER (FNV-1a 64 storage and decoded-geometry fingerprints), SCENE/
+  SCENE_COMP, SCMGR/TILE, STR, END. Actors walk in the game's MurmurHash-sorted tree order (Link excluded, as in
+  the old recorder); bodies are walked from both Havok worlds.
+- Mesh decoding accepts unquantised sections (`section_offset == 0x7fffffff`) even when `bitScale16Inv` is zero,
+  which is the case for the large static tile ground meshes (including Kakariko X3_Z4). Decoding and hashing are
+  incremental (2 ms and work/hash caps per frame), so large tile meshes finish over following frames; stopping
+  drains any pending mesh records before the END record.
+- The recorder is gated to the verified 1.1.1 build: `on_init` logs it as unavailable and `start`/remote `on` refuse
+  to arm on other builds. The `object_order` selection also gates start/toggle/remote `on` when it is off.

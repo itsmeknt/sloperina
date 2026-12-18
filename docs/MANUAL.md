@@ -41,6 +41,7 @@ emulators alike. Open the menu with **R + right stick down**.
 | **L** | Select / press |
 | **L held + D-pad left / right** | Numbers: change by 10 |
 | **R + D-pad left** or **B** | Back one menu (closes the menu at the top) |
+| **R + D-pad left** (in play) | Start / stop **advanced logs** (object order; [2.8.7](#287-advanced-logs-object-order)) |
 
 While the menu is open the game doesn't see the controller. These are the defaults, as gz's: every one of them, and
 every shortcut below, can be changed in **settings > rebind commands** ([2.9.4](#294-rebind-commands)). The menu's hints and the
@@ -759,6 +760,23 @@ second. It starts fresh each time the game starts. Send it along when you report
 |---|---|
 | **all tutorials seen** | Marks every tutorial message as seen, so they stop popping up. |
 | *each quest* | The quest's current stage; D-pad left / right (or **L**) changes it. It takes effect after a loading zone. |
+
+#### 2.8.7 Advanced logs (object order)
+
+**debug > advanced logs** records the scene's objects in the orders the game keeps them:
+
+- **start record** / **stop record** (also bound to **R + d-left** by default, and remote `advanced_logs on`
+  / `advanced_logs off`) start and stop one file at a time.
+- **object_order** selects whether the object-order recorder runs at the next start (on at first; it can't be
+  changed while recording). The one record covers the actors' creation and game-tree walk order, their layout
+  entries, both Havok worlds' bodies, phive owners, compound shape instances, mesh surface summaries and mesh
+  order fingerprints, the scene component table and StaticCompoundBodyMgr's active tiles.
+
+The file goes to `sloperinaGZ/object-order/<map>_<date>_<time>.bin` on the SD card; the status line under the menu
+(and remote `advanced_logs status`) shows the file and record count. On a PC, `python3 tools/object_order_read.py
+<file>.bin` writes the tables (`*_actors.tsv`, `*_bodies.tsv`, `*_meshes.tsv`, `*_mesh_orders.tsv`, `*_tiles.tsv`
+and the rest) beside it. Recording is available on the verified 1.1.1 build only; large meshes are decoded over
+several frames so the file's mesh rows can finish after their body/shape records.
 
 ### 2.9 Settings
 

@@ -193,7 +193,8 @@ bool life_invincible(const GameEnv& env, uptr life, bool& from_start) noexcept {
   return invincible;
 }
 
-bool read_actor_info(const GameEnv& env, platform::GamePtr<void> actor, ActorInfo& info) noexcept {
+bool read_actor_base_fields(const GameEnv& env, platform::GamePtr<void> actor,
+                            ActorInfo& info) noexcept {
   info = {};
   info.ptr = actor.addr();
   if (!readable(env, actor.addr(), off::kActorPos + 12))
@@ -211,6 +212,12 @@ bool read_actor_info(const GameEnv& env, platform::GamePtr<void> actor, ActorInf
   }
   if (info.name.empty())
     info.name.assign("?");
+  return true;
+}
+
+bool read_actor_info(const GameEnv& env, platform::GamePtr<void> actor, ActorInfo& info) noexcept {
+  if (!read_actor_base_fields(env, actor, info))
+    return false;
 
   // A Life component's vtable isn't required to be vt_life (Link's): an enemy's may be a kind of
   // it. Its two parameter objects (current and max life, the value at +8) must be objects of the
@@ -341,6 +348,21 @@ usize for_each_actor(FnRef<bool(const ActorInfo&)> fn) noexcept {
   walk_actor_tree(env, [&](platform::GamePtr<void> actor) noexcept {
     ActorInfo info{};
     if (!read_actor_info(env, actor, info))
+      return true;
+    ++seen;
+    return fn(info);
+  });
+  return seen;
+}
+
+usize for_each_actor_base(FnRef<bool(const ActorInfo&)> fn) noexcept {
+  const auto& env = active_env();
+  if (!env)
+    return 0;
+  usize seen = 0;
+  walk_actor_tree(env, [&](platform::GamePtr<void> actor) noexcept {
+    ActorInfo info{};
+    if (!read_actor_base_fields(env, actor, info))
       return true;
     ++seen;
     return fn(info);

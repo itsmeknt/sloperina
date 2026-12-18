@@ -79,6 +79,18 @@ usize for_each_actor(Fn&& fn) noexcept {
   }));
 }
 
+// Actor tree walk filling only ptr/name/state/pos, without the Life/invincibility reads of
+// read_actor_info() (for recorders that run every frame).
+usize for_each_actor_base(FnRef<bool(const ActorInfo&)> fn) noexcept;
+template <typename Fn>
+  requires std::is_void_v<std::invoke_result_t<Fn&, const ActorInfo&>>
+usize for_each_actor_base(Fn&& fn) noexcept {
+  return for_each_actor_base(FnRef<bool(const ActorInfo&)>([&fn](const ActorInfo& a) noexcept {
+    fn(a);
+    return true;
+  }));
+}
+
 // Finds actors in any state whose name matches `name` (exact), in the game's tree order.
 usize actors_named(std::string_view name, std::span<uptr> out) noexcept;
 
