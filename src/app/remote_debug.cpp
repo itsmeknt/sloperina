@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 #include "app/remote_args.hpp"
 #include "core/binary.hpp"
@@ -184,6 +185,101 @@ bool run_peek(std::string_view args, StringSink& out) noexcept {
   return reply_printf(out, true, "peek %#llx %d", static_cast<unsigned long long>(addr), size);
 }
 
+// "poke <hex address> <u8|u16|u32|u64|f32> <value> ...": bytes written and read back.
+constexpr usize kPokeMax = 8;
+bool parse_poke_u64(std::string_view s, u64& out) noexcept {
+  if (s.empty())
+    return false;
+  if (s.size() >= 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+    if (s.size() == 2)
+      return false;
+    u64 v = 0;
+    for (const char c : sv_slice(s, 2)) {
+      const int d = c >= '0' && c <= '9'   ? c - '0'
+                    : c >= 'a' && c <= 'f' ? c - 'a' + 10
+                    : c >= 'A' && c <= 'F' ? c - 'A' + 10
+                                           : -1;
+      if (d < 0)
+        return false;
+      v = v * 16 + static_cast<u64>(d);
+    }
+    out = v;
+    return true;
+  }
+  u64 v = 0;
+  for (const char c : s) {
+    if (c < '0' || c > '9')
+      return false;
+    v = v * 10 + static_cast<u64>(c - '0');
+  }
+  out = v;
+  return true;
+}
+
+bool run_poke(std::string_view args, StringSink& out) noexcept {
+  platform::IMemory* mem = memory();
+  const u64 address = parse_hex_prefix(next_token(args));
+  const std::string_view kind = next_token(args);
+  const bool is_f32 = iequals(kind, "f32");
+  const usize size = iequals(kind, "u8") ? 1u
+                     : iequals(kind, "u16") ? 2u
+                     : iequals(kind, "u32") ? 4u
+                     : iequals(kind, "u64") ? 8u
+                     : is_f32 ? 4u
+                              : 0u;
+  if (!address || !size)
+    return reply_err(out, "poke: <hex address> u8|u16|u32|u64|f32 <value> ...");
+  std::array<u8, kPokeMax * 8> bytes{};
+  usize n = 0;
+  for (std::string_view word = next_token(args); !word.empty(); word = next_token(args)) {
+    if (n >= kPokeMax)
+      return reply_err(out, "poke: at most 8 values at once");
+    u64 bits = 0;
+    if (is_f32) {
+      const auto v = parse_decimal(word);
+      if (!v)
+        return reply_printf(out, false, "poke: %.*s is not a number", pf_len(word), word.data());
+      const f32 f = static_cast<f32>(*v);
+      std::memcpy(&bits, &f, 4);
+    } else if (!parse_poke_u64(word, bits)) {
+      return reply_printf(out, false, "poke: %.*s is not a number", pf_len(word), word.data());
+    } else if (size < 8 && (bits >> (size * 8u)) != 0) {
+      return reply_printf(out, false, "poke: %.*s doesn't fit a %.*s", pf_len(word), word.data(),
+                          pf_len(kind), kind.data());
+    }
+    std::memcpy(bytes.data() + n * size, &bits, size);
+    ++n;
+  }
+  if (!n)
+    return reply_err(out, "poke: a value to write");
+  const usize total = n * size;
+  if (!mem || !mem->is_mapped(address, total, platform::MemPerm::ReadWrite) ||
+      !mem->write_bytes(address, std::span<const u8>(bytes.data(), total)).has_value())
+    return reply_printf(out, false, "poke: %#lx (%d bytes) isn't writable",
+                        static_cast<unsigned long>(address), static_cast<int>(total));
+  std::array<u8, kPokeMax * 8> back{};
+  if (!mem->read_bytes(address, std::span<u8>(back.data(), total)).has_value())
+    return reply_printf(out, false, "poke: couldn't read back %#lx",
+                        static_cast<unsigned long>(address));
+  std::array<char, 160> now{};
+  int used = 0;
+  for (usize i = 0; i < n && used < static_cast<int>(now.size()) - 24; ++i) {
+    if (is_f32) {
+      f32 f = 0;
+      std::memcpy(&f, back.data() + i * size, 4);
+      used += std::snprintf(now.data() + used, now.size() - static_cast<usize>(used), "%s%.4f",
+                            i ? " " : "", static_cast<double>(f));
+    } else {
+      u64 bits = 0;
+      std::memcpy(&bits, back.data() + i * size, size);
+      used += std::snprintf(now.data() + used, now.size() - static_cast<usize>(used), "%s%llu",
+                            i ? " " : "", static_cast<unsigned long long>(bits));
+    }
+  }
+  return reply_printf(out, true, "poke %#lx %.*s %d: %s", static_cast<unsigned long>(address),
+                      pf_len(kind), kind.data(), static_cast<int>(n), now.data());
+}
+
 // "nohit <owner hex> <0|1>": a body's ForceNoHit.
 bool run_nohit(std::string_view args, StringSink& out) noexcept {
   platform::IMemory* mem = memory();
@@ -277,11 +373,12 @@ bool run_rtbinds(std::string_view /*args*/, StringSink& out) noexcept {
 }  // namespace
 
 std::span<const RemoteVerb> debug_verbs() noexcept {
-  static constexpr std::array<RemoteVerb, 8> kVerbs{{
+  static constexpr std::array<RemoteVerb, 9> kVerbs{{
     {"actor", run_actor},
     {"attention", run_attention},
     {"findref", run_findref},
     {"peek", run_peek},
+    {"poke", run_poke},
     {"nohit", run_nohit},
     {"guardbits", run_guardbits},
     {"hudtest", run_hudtest},

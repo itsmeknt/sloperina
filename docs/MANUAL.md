@@ -657,6 +657,10 @@ measures the surface, drops him again and again from set heights (from heights: 
 16 and 96 above it, 0 to 13.6 units/s the way he faces), twice each, and writes each drop's fall time, speed
 going in, and deepest point to `log.txt` ("dive test: ..."). Choose it again to stop.
 
+**tests > cucco tests > jump timeout** sets how long a drowning cucco waits to land after each jump, in
+game frames (60 a second): a held cucco waits it out at jump 1 of 3 before it fades out. 120 here; L resets it
+to the game's 600.
+
 **tests > cucco tests > Try to Drown** stores a cucco's drowning in Link's hands at Kakariko's well. Start it in
 child Kakariko with Link holding a cucco, then leave the controls alone. It takes him to the well's ledge
 (−25.32, 100.107, 46.58), facing the water, moving him a step at a time over the ground so the cucco comes along (moved
@@ -934,8 +938,11 @@ order on the game's thread. What each line did is added to `sloperinaGZ/remote/o
 | `event <name> [here \| actor <name> \| at <x> <y> <z> [facing]]` | Starts a game event by its name (a row of the game's `RSDB/EventSetting` table, e.g. `Item_Bottle_TutorialEvent_Animal_Insect_GetEvent`), as the game's own event request does. The starter, whose place an event like that one puts its actors at, is Link (`here`), the nearest actor of that name, or a spot; without one it's the world's origin. |
 | `echo <text>` | Puts the text in `out.txt` (a marker). |
 | `peek <hex address> [bytes]` | Memory at that address (rounded down to 8), as 8-byte words, 64 bytes or up to 256: for finding where the game keeps something. |
+| `poke <hex address> <u8\|u16\|u32\|u64\|f32> <value> ...` | Writes those bytes straight into memory (up to 8 values: an `f32` as a decimal, the others decimal or `0x` hex) and says what it holds now. The whole span has to be writable, so a wrong address writes nothing. Where a menu item or the game's own function exists for a field, prefer that: this bypasses both. |
+| `drownnodes <actor or hex> [index]` | Debugging. Writes the actor's drowning module's nodes to the log: each node's index, vtable (as an offset from `main`), `+0x18`/`+0x1E`/`+0x58`/`+0x20`, and then, for the node given (`125` unless said — a cucco's looking for land), every word of it and which of its words point at another node (its transitions). Read-only. |
+| `forcedrown <hex actor> [frames]` \| `forcedrown off` | Turns on the patch's drowning stub for that actor: its "is it drowning" check (the deep-water test the interrupt picker's `InterruptDrown` comes from) answers yes for that many game frames (60 unless said), so the game starts its drowning wherever it is, and the stub clears itself after them. `off` clears it at once. For a cucco, dog or horse; needs the stub's build (1.1.1). |
 | `actor <name>` | Each actor of that name: its address, its layout instance id and how many paths it walks (the **path** option). |
-| `drown <name \| 0xactor> [show]` | Puts the drown timer watches on the first animal of that name, or the actor at that address (as **drown timer watches** does, without adding them to the list), and says what it is (**cucco**, **dog**, **horse** or **doesn't drown**), what its drown state, drown timer, fade timer and respawn in watches read now and where it comes back. **show** flips its **respawn point** too. |
+| `drown <name \| 0xactor> [show] [log]` | Puts the drown timer watches on the first animal of that name, or the actor at that address (as **drown timer watches** does, without adding them to the list), and says what it is (**cucco**, **dog**, **horse** or **doesn't drown**), what its drown state, drown timer, fade timer and respawn in watches read now and where it comes back. **show** flips its **respawn point** too; **log** writes each stage its drowning steps through to the log (its node, the counts left against their length, how fast they run and the frame: for telling a drown that runs too fast from one that doesn't). |
 | `aidump <name>` | To the log (`sloperinaGZ/log.txt`), for each actor of that name: its drowning module's controller, unit and counters (their node indices and frames left), its home, its WarpPos and where it comes back. |
 | `doortimer <name>` | Puts the door close watch on the first door of that name (as **close timer watch** does, without adding the watch to the list) and says what it reads now: the frames left, or **closed**. |
 | `findref <hex>` | For finding what the game keeps: where Link's components (two pointers deep) hold that value, or for an actor's address also its components, attention sender and id. |

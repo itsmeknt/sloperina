@@ -19,6 +19,9 @@ class DrownViewFeature final : public app::Feature {
  public:
   constexpr DrownViewFeature() noexcept = default;
 
+  static constexpr i32 kJumpFramesDefault = 120;
+  static constexpr i32 kJumpFramesGame = 600;
+
   std::string_view name() const noexcept override { return "drownview"; }
   void on_init() noexcept override;
   void on_frame(bool menu_open) noexcept override;
@@ -26,6 +29,8 @@ class DrownViewFeature final : public app::Feature {
   std::span<const app::FeatureVerb> remote_verbs() const noexcept override;
   bool remote_aidump(std::string_view args, StringSink& out) noexcept;
   bool remote_drown(std::string_view args, StringSink& out) noexcept;
+  bool remote_drownnodes(std::string_view args, StringSink& out) noexcept;
+  bool remote_forcedrown(std::string_view args, StringSink& out) noexcept;
 
   // Which drowning module its action AI loaded (looked up again every 60 frames).
   DrownKind kind(uptr actor) noexcept;
@@ -33,6 +38,20 @@ class DrownViewFeature final : public app::Feature {
   // Where it comes back after drowning.
   DrownAt respawn(uptr actor, Vec3& out) noexcept;
   // Sets a cucco's WarpPos (where it comes back until the game sets it again).
+  bool set_warp(uptr actor, Vec3 p) noexcept;
+
+  // The patch's drowning stub: while an actor is set, its "is it drowning" check answers
+  // yes, so its own interrupt picker starts its drowning (1.1.1 patch 8).
+  bool force_available() const noexcept;
+  void force(uptr actor, i32 frames) noexcept;
+  i32 force_left() const noexcept;
+  // A cucco's jump timeout while drowning, in game frames (60 a second).
+  i32 jump_frames() const noexcept;
+  void set_jump_frames(i32 frames) noexcept;
+  // Keeps/restores a cucco's module node state before a repeated drown.
+  void fresh_state(uptr actor) noexcept;
+  // Reads the drowning module's nodes and, for the one given, its transitions.
+  void nodes(uptr actor, i32 want) noexcept;
 
   // The actor the drown watches follow (0: none; forgotten when it goes).
   void watch(uptr actor) noexcept;

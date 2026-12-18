@@ -684,6 +684,15 @@ void restore_water_contact(uptr actor, const MemfileCucco& c) noexcept {
     wr<f32>(wi + 0x120u, c.water_depth);
 }
 
+void cucco_arm_water_contact(uptr actor) noexcept {
+  const uptr wi = actor_water_contact_info(actor, true);
+  if (!wi)
+    return;
+  wr<u16>(wi + 0x1D0u, static_cast<u16>(rd<u16>(wi + 0x1D0u) | 1u));
+  wr<u8>(wi + 0x190u, static_cast<u8>(rd<u8>(wi + 0x190u) | 1u));
+  wr<f32>(wi + 0x120u, 100.0f);
+}
+
 bool capture_cucco_state(uptr actor, u64 instance_id, u32 name_hash, MemfileCucco& out) noexcept {
   out = MemfileCucco{};
   out.instance_id = instance_id;
@@ -1713,6 +1722,28 @@ bool bind_held_actor(uptr link, uptr target) noexcept {
 }
 
 }  // namespace
+
+i32 memfile_cucco_drown(uptr actor, i32* via, bool tick) noexcept {
+  if (via)
+    *via = 0;
+  const uptr bsa = actor_bsa_comp(actor);
+  if (!actor || !bsa || !game::active_env().valid())
+    return -1;
+  MemfileCucco c{};
+  cucco_prep_drown_enter(actor, c);
+  cucco_arm_water_contact(actor);
+  if (!tick)
+    return 0;
+  if (!build().ai_controller_update)
+    return -1;
+  i32 local_via = 0;
+  const i32 rc = cucco_trigger_drown_interrupt(actor, bsa, c, &local_via);
+  if (via)
+    *via = local_via;
+  if (rc == 0)
+    cucco_arm_water_contact(actor);
+  return rc;
+}
 
 void memfile_set_actor_hooks(const MemfileActorHooks* hooks) noexcept { g_hooks = hooks; }
 

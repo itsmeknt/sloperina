@@ -24,6 +24,7 @@ constexpr usize kStubInsns = 5;
 constexpr usize kStoreInsns = 9;
 constexpr usize kPairInsns = 17;
 constexpr usize kNoVoidInsns = 6;
+constexpr usize kDrownInsns = 10;
 constexpr usize kMarkerSize = 16;
 
 constexpr u32 kPacibsp = 0xD503237Fu;
@@ -54,6 +55,11 @@ constexpr u32 insn_ldr_x(int rt, int rn, u32 off) noexcept {
 constexpr u32 insn_cbz_x(int rt, u32 from, u32 to) noexcept {
   return 0xB4000000u | ((static_cast<u32>(static_cast<i32>(to - from) >> 2) & 0x7FFFFu) << 5) |
          static_cast<u32>(rt);
+}
+
+constexpr u32 insn_bcond(u32 cond, u32 from, u32 to) noexcept {
+  return 0x54000000u | ((static_cast<u32>(static_cast<i32>(to - from) >> 2) & 0x7FFFFu) << 5) |
+         (cond & 15u);
 }
 
 constexpr u32 insn_br(int rn) noexcept { return 0xD61F0000u | (static_cast<u32>(rn) << 5); }
@@ -171,6 +177,7 @@ u32 stub_at(const BuildOffsets& b) { return b.cave_start + kStubOffset; }
 u32 stores_at(const BuildOffsets& b) { return b.cave_start + kStoresOffset; }
 u32 no_void_at(const BuildOffsets& b) { return b.cave_start + kNoVoidOffset; }
 u32 trail_at(const BuildOffsets& b) { return b.cave_start + kTrailOffset; }
+u32 drown_at(const BuildOffsets& b) { return b.cave_start + kDrownOffset; }
 
 u32 stores_size(const BuildOffsets& b) {
   return (b.pair ? static_cast<u32>(kPairInsns * 4u) : 0u) +
@@ -195,6 +202,15 @@ const char* layout_problem(const BuildOffsets& b) {
         trail_at(b) + 4u * static_cast<u32>(n) > b.cave_end || (b.trail_slot & 7u) || !b.trail_slot)
       return "no room for the trail stub, or no trail slot,";
   }
+  const bool have_drown_check = b.drown_check.has_value();
+  const bool have_drown_slot = b.drown_slot.has_value();
+  if (have_drown_check != have_drown_slot ||
+      (have_drown_check && (!*b.drown_check || (*b.drown_slot & 7u))))
+    return "invalid drowning stub offsets,";
+  if (have_drown_check &&
+      (drown_at(b) < no_void_at(b) + kNoVoidInsns * 4u ||
+       drown_at(b) + kDrownInsns * 4u > b.cave_end))
+    return "no room for the drowning stub,";
   return nullptr;
 }
 
@@ -298,6 +314,27 @@ bool write_trail(FILE* f, const BuildOffsets& b) {
   return write_insns(f, a, std::span(code).first(n)) && write_branch(f, b.trail_site, a);
 }
 
+bool write_drown(FILE* f, const BuildOffsets& b) {
+  if (!b.drown_check || !b.drown_slot)
+    return true;
+  const u32 site_at = *b.drown_check;
+  const u32 slot = *b.drown_slot;
+  const u32 a = drown_at(b);
+  const std::array<u32, kDrownInsns> code = {{
+      insn_adrp(kX16, a, slot),
+      insn_ldr_x(kX16, kX16, slot & 0xFFFu),
+      insn_cbz_x(kX16, a + 8u, a + 32u),
+      0xF9400011u,  // ldr x17, [x0]: the actor it checks
+      0xEB11021Fu,  // cmp x16, x17
+      insn_bcond(1u, a + 20u, a + 32u),  // ne: the original
+      0x52800020u,  // mov w0, #1: that actor drowns
+      kRet,
+      kPacibsp,
+      insn_b(a + 36u, site_at + 4u),
+  }};
+  return write_insns(f, a, code) && write_branch(f, site_at, a);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -325,7 +362,7 @@ int main(int argc, char** argv) {
   FILE* f = file.get();
   const bool ok = std::fwrite("IPS32", 1, 5, f) == 5 && write_hook(f, *build) &&
                   write_locks(f, *build) && write_no_void(f, *build) && write_trail(f, *build) &&
-                  std::fwrite("EEOF", 1, 4, f) == 4;
+                  write_drown(f, *build) && std::fwrite("EEOF", 1, 4, f) == 4;
   if (std::fclose(file.release()) != 0 || !ok) {
     std::perror(argv[1]);
     return 1;

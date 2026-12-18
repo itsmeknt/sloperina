@@ -308,6 +308,14 @@ void CuccoTestFeature::on_menu(app::MenuBuilder& root) noexcept {
           .hint("on: the test takes him to Kakariko's well's ledge, facing the water, first; off: "
                 "it starts where he stands (put him at the edge facing the water)")
           .log_label("cucco test, move Link to the ledge:")
+          .number(
+              "jump timeout",
+              []() noexcept { return drownview_feature().jump_frames(); },
+              [](i32 v) noexcept { drownview_feature().set_jump_frames(v); }, 1,
+              []() noexcept { return 9999; },
+              []() noexcept { drownview_feature().set_jump_frames(DrownViewFeature::kJumpFramesGame); })
+          .hint("how long a drowning cucco waits to land after each jump (60 a second): a held one "
+                "waits it out at jump 1 of 3 before it fades out. 120 here; L: the game's 600")
           .end_group();
     });
   });

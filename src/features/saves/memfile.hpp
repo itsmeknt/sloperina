@@ -412,6 +412,11 @@ bool step_held_restore(const MemfileSlot& slot, usize slot_idx, i32 phase_frames
 // Drops what Link holds; deletes the held actors earlier loads spawned.
 void drop_link_held_actor() noexcept;
 void delete_spawned_held_actors() noexcept;
+// Starts a cucco's own drowning where it is, moving nothing: its water contact is armed and,
+// with `tick`, the interrupt sequence enters InterruptDrown now; without it the game's own update
+// enters next frame. Returns 0 when the game took it; `via`: 1 interrupt arm, 2 action verb.
+i32 memfile_cucco_drown(uptr actor, i32* via, bool tick) noexcept;
+
 // The jobs that follow a load (Cucco drowns, watches, held blackboard re-applies).
 void clear_post_load_jobs() noexcept;
 void step_post_load_jobs() noexcept;

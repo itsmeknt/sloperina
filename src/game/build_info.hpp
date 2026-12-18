@@ -119,6 +119,8 @@ struct BuildOffsets {
   ReqOff vt_safety_mgr;
   OptOff hs_hit_vt;
   ReqOff abyss_check;
+  OptOff drown_check;  // 1.1.1 only: the "is it drowning" check for the forced-drown stub
+  OptOff drown_slot;   // 1.1.1 only: main bss slot holding the forced-drown actor
   ReqOff trail_site;
   ReqOff trail_slot;
   ReqOff vt_frame_counter_node;    // SelectorGenericFrameCounter AI node

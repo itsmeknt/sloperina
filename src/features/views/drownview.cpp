@@ -78,9 +78,22 @@ constexpr usize kShownMax = 8;
 
 constexpr u32 kActorHome = 0x2EC;
 constexpr u32 kActorHomeFlags = 0x519;
+constexpr u32 kActorRot = 0x328;  // 3x4 row-major rotation matrix (forward is column z)
 constexpr u32 kBbVec3Count = 0x200;
 constexpr u32 kBbVec3Names = 0x208;
 constexpr u32 kBbVec3Values = 0x218;
+
+// Kokko.action.interruptdrown.module's node [77] CountFrames float in the loaded AIB file.
+constexpr u32 kJumpAt = 0x900C;
+constexpr u32 kJumpPrev = 0x8FF4;
+constexpr u32 kJumpNext = 0x903C;
+constexpr u32 kFreshFlags = 0x18;
+constexpr u32 kFreshDone = 0x20;
+constexpr u32 kFreshState = 0x58;
+constexpr usize kFreshActors = 8;
+constexpr usize kFreshNodes = 64;
+constexpr usize kNodesMaxScan = 64;
+constexpr u32 kMainVtableMax = 0x8000000u;
 
 constexpr f32 kRingRadius = 0.5f;
 constexpr u32 kRingSegments = 16;
@@ -116,6 +129,20 @@ struct Shown {
 
 enum Stage : u8 { kStNone, kStDrowning, kStFading, kStGone, kStFinding, kStBack, kStOut };
 
+struct FreshNode {
+  uptr node;
+  u32 flags;
+  u64 done;
+  u8 state;
+};
+
+struct FreshEntry {
+  uptr actor;
+  uptr unit;
+  usize n;
+  std::array<FreshNode, kFreshNodes> nodes;
+};
+
 struct State {
   std::array<Info, kInfos> infos{};
   usize next_info = 0;
@@ -138,6 +165,15 @@ struct State {
   FixedVec<Shown, kShownMax> shown{};
   bool was_loading = false;
   u32 last_frame = 0;
+
+  i32 jump_frames = 0;  // 0: kJumpFramesDefault
+  uptr jump_file = 0;
+  i32 force_left = 0;
+  bool logged = false;
+  uptr log_actor = 0;
+  int log_slot = 0;  // slot + 1, 0: none
+  int log_node = 0;  // node index + 1, 0: idle/none
+  std::array<FreshEntry, kFreshActors> fresh{};
 };
 
 constinit State g{};
@@ -145,6 +181,10 @@ constinit std::array<u64, kNodeSpan / 8> g_scan{};
 
 bool mapped(const game::GameEnv& env, uptr p, usize n) noexcept {
   return env.mem->is_mapped(p, n, MemPerm::Read);
+}
+
+bool writable(const game::GameEnv& env, uptr p, usize n) noexcept {
+  return env.mem->is_mapped(p, n, MemPerm::ReadWrite);
 }
 
 bool is_ctrl(const game::GameEnv& env, uptr p, uptr actor) noexcept {
@@ -273,6 +313,19 @@ uptr find_ctrl(const game::GameEnv& env, uptr actor, DrownKind& kind, uptr& def,
   return 0;
 }
 
+bool write_jump_timeout(const game::GameEnv& env, uptr file) noexcept {
+  if (!file || (file & 3u) || !writable(env, file + kJumpPrev, (kJumpNext - kJumpPrev) + 4u))
+    return false;
+  if (env.read_or<f32>(file + kJumpPrev) != 30.0f || env.read_or<f32>(file + kJumpNext) != 120.0f)
+    return false;
+  const i32 frames = g.jump_frames > 0 ? g.jump_frames : DrownViewFeature::kJumpFramesDefault;
+  const f32 value = static_cast<f32>(frames);
+  if (!env.mem->write<f32>(file + kJumpAt, value).has_value())
+    return false;
+  g.jump_file = file;
+  return true;
+}
+
 Info* info_of(const game::GameEnv& env, uptr actor) noexcept {
   if (!actor || !env)
     return nullptr;
@@ -297,6 +350,8 @@ Info* info_of(const game::GameEnv& env, uptr actor) noexcept {
   in->at = g.now;
   uptr def = 0, back = 0;
   in->ctrl = find_ctrl(env, actor, in->kind, def, back);
+  if (in->kind == kDrownCucco)
+    (void)write_jump_timeout(env, env.read_ptr(def + 0x10));
   if (in->kind != kDrownNone) {
     in->unit = unit_of(env, in->ctrl, def);
     in->back_unit = unit_of(env, in->ctrl, back);
@@ -368,6 +423,8 @@ bool actor_gone(uptr actor, bool* running = nullptr) noexcept {
   return false;
 }
 
+void log_look_turn(const game::GameEnv& env, uptr actor) noexcept;
+
 void watch_step(const game::GameEnv& env) noexcept {
   Info* in = info_of(env, g.watched);
   if (!in || in->kind == kDrownNone)
@@ -400,8 +457,14 @@ void watch_step(const game::GameEnv& env) noexcept {
     const bool changed = c.last >= 0 && v != c.last;
     const f32 d = changed ? v - c.last : 0;
     c.delta = d < 0 ? -d : d;
-    if (in->kind == kDrownCucco && c.index == kCuccoJump && changed && (c.quiet > 2 || v < c.last))
+    if (in->kind == kDrownCucco && c.index == kCuccoJump && changed && (c.quiet > 2 || v < c.last)) {
       ++g.jumps;
+      if (g.logged)
+        platform::log_printf("drown: %#lx jump %d of %d, %.0f counts left of its %.0f, frame %u",
+                             static_cast<unsigned long>(g.watched), g.jumps, kCuccoJumps,
+                             static_cast<double>(left), static_cast<double>(len),
+                             static_cast<unsigned>(game::frame_counter()));
+    }
     if (in->kind == kDrownCucco && c.index == kCuccoInWater && changed && c.quiet > 2)
       g.jumps = 0;
     c.quiet = changed ? 0 : c.quiet + 1;
@@ -427,8 +490,47 @@ void watch_step(const game::GameEnv& env) noexcept {
   }
   if (best >= 0)
     g.last_index = in->counters[best].index, g.since = 0;
-  else if (g.since < 100000)
+  // A line to the log as it steps through the drowning: which stage it went into, how
+  // much of it is left against its length, and how fast its counter runs (counts a frame).
+  if (g.logged && g.watched != g.log_actor) {
+    g.log_actor = g.watched;
+    g.log_slot = 0;
+    g.log_node = 0;
+  }
+  const int node = best >= 0 ? static_cast<int>(in->counters[best].index) : -1;
+  const int node_code = node + 1;
+  if (g.logged && node_code != g.log_node) {
+    if (g.log_slot > 0) {
+      const usize was_slot = static_cast<usize>(g.log_slot - 1);
+      f32 was_left = 0, was_len = 0;
+      if (was_slot < in->counters.size() &&
+          counter_read(env, *in, in->counters[was_slot], was_left, was_len))
+        platform::log_printf("drown: %#lx left node %d with %.0f of %.0f counts, frame %u",
+                             static_cast<unsigned long>(g.watched), g.log_node - 1,
+                             static_cast<double>(was_left), static_cast<double>(was_len),
+                             static_cast<unsigned>(game::frame_counter()));
+    }
+    g.log_slot = best >= 0 ? static_cast<int>(best) + 1 : 0;
+    g.log_node = node_code;
+    f32 left = 0, len = 0;
+    if (best >= 0 && counter_read(env, *in, in->counters[best], left, len)) {
+      FixedString<40> state{};
+      auto sink = state.sink();
+      g_drownview.text(kDwState, sink);
+      platform::log_printf("drown: %#lx %s: node %d, %.0f of %.0f counts left, %.2f a frame, frame %u",
+                           static_cast<unsigned long>(g.watched), state.c_str(), node,
+                           static_cast<double>(left), static_cast<double>(len),
+                           static_cast<double>(per_frame()),
+                           static_cast<unsigned>(game::frame_counter()));
+      if (in->kind == kDrownCucco && node == kCuccoLook)
+        log_look_turn(env, g.watched);
+    } else {
+      platform::log_printf("drown: %#lx idle, frame %u", static_cast<unsigned long>(g.watched),
+                           static_cast<unsigned>(game::frame_counter()));
+    }
+  } else if (g.since < 100000) {
     ++g.since;
+  }
 }
 
 // A counter's frames left by its node index (whole: its length instead), or fallback.
@@ -549,6 +651,28 @@ bool blackboard_vec3(const game::GameEnv& env, uptr actor, std::string_view name
   return out.bounded(game::kPlausibleCoord);
 }
 
+// Logs how far a cucco must turn from its forward to WarpPos at the start of looking for land.
+void log_look_turn(const game::GameEnv& env, uptr actor) noexcept {
+  game::ActorInfo ar{};
+  Vec3 warp{};
+  if (!game::actor_read(actor, ar) || !blackboard_vec3(env, actor, "WarpPos", warp))
+    return;
+  const f32 fx = env.read_or<f32>(actor + kActorRot + 8u);
+  const f32 fz = env.read_or<f32>(actor + kActorRot + 40u);
+  const f32 dx = warp.x - ar.pos.x, dz = warp.z - ar.pos.z;
+  if ((fx == 0.0f && fz == 0.0f) || (dx == 0.0f && dz == 0.0f))
+    return;
+  const f32 dot = fx * dx + fz * dz, cross = fz * dx - fx * dz;
+  f32 turn = std::atan2(cross < 0.0f ? -cross : cross, dot) * kRadToDeg;
+  if (dx * fz < fx * dz)
+    turn = -turn;
+  platform::log_printf("drown: %#lx looking for land: turn %.1f from %.2f %.2f %.2f to WarpPos %.2f %.2f %.2f",
+                       static_cast<unsigned long>(actor), static_cast<double>(turn),
+                       static_cast<double>(ar.pos.x), static_cast<double>(ar.pos.y),
+                       static_cast<double>(ar.pos.z), static_cast<double>(warp.x),
+                       static_cast<double>(warp.y), static_cast<double>(warp.z));
+}
+
 // A horse's last landing (QueryRidableGetLastLandingMtx): its ridable [comps+0x3A0], whose [+0x78]
 // gives a matrix (3 rows of 4) at +0xC through its slot 4 (add x0, x0, #0xc; ret); NaN: none yet.
 bool last_landing(const game::GameEnv& env, uptr actor, Vec3& out) noexcept {
@@ -590,6 +714,208 @@ usize find_named(std::string_view name, std::span<uptr> out) noexcept {
 
 void put_frames(StringSink& out, f32 v) noexcept { out.append_fixed(v, 0); }
 
+bool parse_hex64_value(std::string_view s, u64& out) noexcept {
+  if (s.size() >= 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
+    s = sv_slice(s, 2);
+  if (s.empty())
+    return false;
+  u64 value = 0;
+  usize digits = 0;
+  for (const char raw : s) {
+    const char c = ascii_lower(raw);
+    const int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+    if (d < 0 || digits == 16)
+      return false;
+    value = value * 16 + static_cast<u64>(d);
+    ++digits;
+  }
+  out = value;
+  return digits > 0;
+}
+
+// A node class names itself in vtable slot 62: the getter is adrp/add/ret and its two immediates
+// give the name string's address without calling the game.
+bool node_name(const game::GameEnv& env, uptr vtable, char* buf, usize len) noexcept {
+  if (!vtable || len < 2)
+    return false;
+  const uptr fn = env.read_or<uptr>(vtable + 0x1f0);
+  if (fn < env.main_base || fn - env.main_base >= kMainVtableMax ||
+      !env.mem->is_mapped(fn, 16, MemPerm::Read | MemPerm::Exec))
+    return false;
+  uptr page = 0, addr = 0;
+  for (u32 i = 0; i < 4; ++i) {
+    const u32 ins = env.read_or<u32>(fn + i * 4u);
+    if ((ins & 0x9f000000u) == 0x90000000u) {  // adrp xD, page
+      i64 imm = static_cast<i64>((ins >> 5) & 0x7ffffu) << 2 | ((ins >> 29) & 3u);
+      if (imm & (static_cast<i64>(1) << 20))
+        imm |= ~(static_cast<i64>(1) << 21);
+      page = (fn + i * 4u) & ~static_cast<uptr>(0xfffu);
+      page += static_cast<uptr>(static_cast<u64>(imm) << 12);
+    } else if (page && (ins & 0xff800000u) == 0x91000000u) {  // add xD, xD, #imm12
+      addr = page + ((ins >> 10) & 0xfffu);
+      break;
+    } else if (page && ins == 0xd65f03c0u) {  // ret: the page's own start
+      addr = page;
+      break;
+    }
+  }
+  if (!addr || !mapped(env, addr, 1))
+    return false;
+  usize i = 0;
+  for (; i < len - 1 && i < 48; ++i) {
+    const auto c = env.mem->read<u8>(addr + i);
+    if (!c || *c < ' ' || *c > '~')
+      break;
+    buf[i] = static_cast<char>(*c);
+  }
+  buf[i] = '\0';
+  return i > 0;
+}
+
+// The unit's nodes, made just after it: words whose [node + 8] is the unit and whose vtable is in main.
+usize collect_nodes(const game::GameEnv& env, uptr unit, std::span<uptr> out) noexcept {
+  usize n = 0;
+  usize span = kNodeSpan;
+  while (span >= 0x1000 && !mapped(env, unit, span))
+    span /= 2;
+  if (span < 0x1000)
+    return 0;
+  for (uptr w = unit; span >= 0x1000 && w < unit + span && n < out.size(); w += 8) {
+    if (!mapped(env, w, 0x60) || env.read_or<uptr>(w + kNodeUnit) != unit)
+      continue;
+    const uptr vt = env.read_or<uptr>(w);
+    if (vt < env.main_base || vt > env.main_base + kMainVtableMax)
+      continue;
+    bool seen = false;
+    for (usize j = 0; j < n && !seen; ++j)
+      seen = out[j] == w;
+    if (!seen)
+      out[n++] = w;
+  }
+  return n;
+}
+
+void fresh_state_impl(const game::GameEnv& env, uptr actor) noexcept {
+  DrownKind kind = kDrownNone;
+  uptr def = 0, back = 0;
+  const uptr ctrl = actor ? find_ctrl(env, actor, kind, def, back) : 0;
+  const uptr unit = ctrl ? unit_of(env, ctrl, def) : 0;
+  if (!unit)
+    return;
+  std::array<uptr, kFreshNodes> nodes{};
+  const usize n = collect_nodes(env, unit, nodes);
+  FreshEntry* keep = nullptr;
+  for (FreshEntry& e : g.fresh)
+    if (e.actor == actor && e.unit == unit) {
+      keep = &e;
+      break;
+    }
+  if (!keep) {
+    for (FreshEntry& e : g.fresh)
+      if (!e.actor) {
+        keep = &e;
+        break;
+      }
+    if (!keep)
+      return;
+    keep->actor = actor;
+    keep->unit = unit;
+    keep->n = 0;
+    for (usize i = 0; i < n && keep->n < kFreshNodes; ++i) {
+      const uptr node = nodes[i];
+      if (!mapped(env, node, 0x60))
+        continue;
+      FreshNode& dst = keep->nodes[keep->n++];
+      dst.node = node;
+      dst.flags = env.read_or<u32>(node + kFreshFlags);
+      dst.done = env.read_or<u64>(node + kFreshDone);
+      dst.state = env.read_or<u8>(node + kFreshState);
+    }
+    platform::log_printf("drown: %#lx: its nodes' state kept as the drowns' reference (%d nodes)",
+                         static_cast<unsigned long>(actor), static_cast<int>(keep->n));
+    return;
+  }
+  usize put = 0;
+  for (usize i = 0; i < keep->n; ++i) {
+    const FreshNode& src = keep->nodes[i];
+    if (!writable(env, src.node, 0x60))
+      continue;
+    (void)env.mem->write<u32>(src.node + kFreshFlags, src.flags);
+    (void)env.mem->write<u64>(src.node + kFreshDone, src.done);
+    (void)env.mem->write<u8>(src.node + kFreshState, src.state);
+    ++put;
+  }
+  platform::log_printf("drown: %#lx: its nodes' state put back to the reference one (%d of %d nodes)",
+                       static_cast<unsigned long>(actor), static_cast<int>(put),
+                       static_cast<int>(keep->n));
+}
+
+void nodes_impl(const game::GameEnv& env, uptr actor, i32 want) noexcept {
+  DrownKind kind = kDrownNone;
+  uptr def = 0, back = 0;
+  const uptr ctrl = find_ctrl(env, actor, kind, def, back);
+  const uptr unit = ctrl ? unit_of(env, ctrl, def) : 0;
+  if (!unit) {
+    platform::log_printf("drownnodes: %#lx: no drowning module to read",
+                         static_cast<unsigned long>(actor));
+    return;
+  }
+  std::array<uptr, kNodesMaxScan> nodes{};
+  const usize n = collect_nodes(env, unit, nodes);
+  const unsigned long frames_vt =
+      env.build ? static_cast<unsigned long>(env.build->vt_frame_counter_node) : 0ul;
+  const unsigned long generic_vt =
+      env.build ? static_cast<unsigned long>(env.build->vt_generic_counter_node) : 0ul;
+  platform::log_printf(
+      "drownnodes: %#lx: unit %#lx, %d nodes; counter classes +%#lx (frames) and +%#lx (generic)",
+      static_cast<unsigned long>(actor), static_cast<unsigned long>(unit), static_cast<int>(n),
+      frames_vt, generic_vt);
+  for (usize i = 0; i < n; ++i) {
+    const uptr node = nodes[i];
+    const u16 index = env.read_or<u16>(node + kNodeIndex);
+    std::array<char, 48> name{};
+    const uptr vt = env.read_or<uptr>(node);
+    const bool named = node_name(env, vt, name.data(), name.size());
+    platform::log_printf(
+        "drownnodes:  node %u %#lx vt +%#lx, +0x18 %#x, +0x1E %u, +0x58 %u, +0x20 %.2f, %s",
+        static_cast<unsigned>(index), static_cast<unsigned long>(node),
+        static_cast<unsigned long>(vt >= env.main_base ? vt - env.main_base : vt),
+        static_cast<unsigned>(env.read_or<u32>(node + 0x18)),
+        static_cast<unsigned>(env.read_or<u8>(node + 0x1E)),
+        static_cast<unsigned>(env.read_or<u8>(node + 0x58)),
+        static_cast<double>(env.read_or<f32>(node + 0x20)), named ? name.data() : "?");
+  }
+  for (usize i = 0; i < n; ++i) {
+    const uptr node = nodes[i];
+    if (env.read_or<u16>(node + kNodeIndex) != want)
+      continue;
+    for (u32 k = 0; k < 0x60; k += 8) {
+      const uptr v = env.read_or<uptr>(node + k);
+      int to = -1;
+      for (usize j = 0; j < n; ++j)
+        if (nodes[j] == v)
+          to = static_cast<int>(env.read_or<u16>(nodes[j] + kNodeIndex));
+      if (to >= 0) {
+        platform::log_printf("drownnodes:  node %u +0x%02x %#018lx -> node %d",
+                             static_cast<unsigned>(want), static_cast<unsigned>(k),
+                             static_cast<unsigned long>(v), to);
+      } else if (mapped(env, v, 0x40)) {
+        const uptr vt = env.read_or<uptr>(v);
+        platform::log_printf(
+            "drownnodes:  node %u +0x%02x %#018lx -> %#lx vt +%#lx, %#018lx %#018lx",
+            static_cast<unsigned>(want), static_cast<unsigned>(k), static_cast<unsigned long>(v),
+            static_cast<unsigned long>(v),
+            static_cast<unsigned long>(vt >= env.main_base ? vt - env.main_base : vt),
+            static_cast<unsigned long>(env.read_or<uptr>(v + 8)),
+            static_cast<unsigned long>(env.read_or<uptr>(v + 0x10)));
+      } else {
+        platform::log_printf("drownnodes:  node %u +0x%02x %#018lx", static_cast<unsigned>(want),
+                             static_cast<unsigned>(k), static_cast<unsigned long>(v));
+      }
+    }
+  }
+}
+
 }  // namespace
 
 constinit DrownViewFeature g_drownview{};
@@ -613,6 +939,16 @@ DrownAt DrownViewFeature::respawn(uptr actor, Vec3& out) noexcept {
     default:
       return kAtNone;
   }
+}
+
+bool DrownViewFeature::set_warp(uptr actor, Vec3 p) noexcept {
+  const auto& env = game::active_env();
+  if (!env || kind(actor) != kDrownCucco)
+    return false;
+  const uptr at = blackboard_vec3_at(env, actor, "WarpPos");
+  if (!at || !writable(env, at, 12))
+    return false;
+  return env.mem->write<Vec3>(at, p).has_value();
 }
 
 void DrownViewFeature::watch(uptr actor) noexcept {
@@ -814,6 +1150,55 @@ bool DrownViewFeature::active() const noexcept {
   return false;
 }
 
+bool DrownViewFeature::force_available() const noexcept {
+  const auto& env = game::active_env();
+  return env && env.build && env.build->drown_check && env.build->drown_slot;
+}
+
+void DrownViewFeature::force(uptr actor, i32 frames) noexcept {
+  if (!force_available())
+    return;
+  const auto& env = game::active_env();
+  if (!env || !env.build || !env.build->drown_slot)
+    return;
+  if (!actor || frames < 1) {
+    actor = 0;
+    frames = 0;
+  }
+  const uptr slot = env.main_base + *env.build->drown_slot;
+  if (!env.mem->write<u64>(slot, actor).has_value()) {
+    platform::log_printf("drown: couldn't write the forced-drown slot at %#lx",
+                         static_cast<unsigned long>(slot));
+    return;
+  }
+  g.force_left = frames;
+}
+
+i32 DrownViewFeature::force_left() const noexcept { return g.force_left; }
+
+i32 DrownViewFeature::jump_frames() const noexcept {
+  return g.jump_frames > 0 ? g.jump_frames : kJumpFramesDefault;
+}
+
+void DrownViewFeature::set_jump_frames(i32 frames) noexcept {
+  g.jump_frames = frames > 0 ? frames : 1;
+  const auto& env = game::active_env();
+  if (g.jump_file && (!env || !write_jump_timeout(env, g.jump_file)))
+    g.jump_file = 0;
+}
+
+void DrownViewFeature::fresh_state(uptr actor) noexcept {
+  const auto& env = game::active_env();
+  if (env)
+    fresh_state_impl(env, actor);
+}
+
+void DrownViewFeature::nodes(uptr actor, i32 want) noexcept {
+  const auto& env = game::active_env();
+  if (env)
+    nodes_impl(env, actor, want);
+}
+
 void DrownViewFeature::on_init() noexcept {
   reset_watch_history(0);
   g.lock_index = -1;
@@ -824,6 +1209,8 @@ void DrownViewFeature::on_frame(bool /*menu_open*/) noexcept {
   if (!env)
     return;
   ++g.now;
+  if (g.force_left > 0 && --g.force_left == 0)
+    force(0, 0);
   const bool loading = memfile_feature().loading();
   const bool in_load = loading || g.was_loading;
   auto& watches = watches_feature();
@@ -973,11 +1360,23 @@ bool DrownViewFeature::remote_aidump(std::string_view args, StringSink& out) noe
                            app::pf_len(name), name.data());
 }
 
-// "drown <name | 0xactor> [show]": the drown watches follow it, what they read now and where it
-// comes back; show: its respawn point drawn too (or not: it flips).
+// "drown <name | 0xactor> [show] [log]": the drown watches follow it, what they read now and
+// where it comes back; show: its respawn point drawn too (or not: it flips); log: each stage its
+// drowning steps through written to the log.
 bool DrownViewFeature::remote_drown(std::string_view args, StringSink& out) noexcept {
   const std::string_view name = next_token(args);
-  const bool show = iequals(next_token(args), "show");
+  bool show = false, log = false;
+  for (std::string_view word = next_token(args); !word.empty(); word = next_token(args)) {
+    if (iequals(word, "show")) {
+      show = true;
+    } else if (iequals(word, "log")) {
+      log = true;
+    } else {
+      return app::reply_printf(out, false, "drown: %.*s [show] [log]", app::pf_len(name), name.data());
+    }
+  }
+  if (log)
+    g.logged = true;
   std::array<uptr, 8> found{};
   const usize n = find_named(name, found);
   if (!n)
@@ -1007,10 +1406,74 @@ bool DrownViewFeature::remote_drown(std::string_view args, StringSink& out) noex
       static_cast<double>(p.z));
 }
 
+// "drownnodes <actor or hex> [index]": the drowning module's nodes, fields and transitions to the log.
+bool DrownViewFeature::remote_drownnodes(std::string_view args, StringSink& out) noexcept {
+  std::string_view rest = args;
+  const std::string_view name = next_token(rest);
+  std::array<uptr, 8> found{};
+  usize n = 0;
+  const uptr one = static_cast<uptr>(app::parse_hex_prefix(name));
+  game::ActorInfo a{};
+  if (one && game::actor_read(one, a)) {
+    found[0] = one;
+    n = 1;
+  } else if (!name.empty()) {
+    n = game::actors_named(name, found);
+  }
+  i32 want = 125;
+  const std::string_view index = next_token(rest);
+  if (!index.empty()) {
+    const auto v = app::parse_int(index);
+    if (!v || *v < 0)
+      return app::reply_err(out, "drownnodes: an actor, then the node index (125 unless said)");
+    want = *v;
+  }
+  for (const uptr actor : std::span(found).first(n))
+    nodes(actor, want);
+  return app::reply_printf(out, n > 0, "drownnodes: %d of %.*s, node %d, to the log",
+                           static_cast<int>(n), app::pf_len(name), name.data(),
+                           static_cast<int>(want));
+}
+
+// "forcedrown <0xactor> [frames]" / "forcedrown off": the patch's drowning check answers yes
+// for that actor for those game frames (60 unless said), so the game starts its own drowning.
+bool DrownViewFeature::remote_forcedrown(std::string_view args, StringSink& out) noexcept {
+  std::string_view rest = args;
+  const std::string_view word = next_token(rest);
+  if (!force_available())
+    return app::reply_err(out, "forcedrown: not in this patch or game version (needs patch 8, game 1.1.1)");
+  if (iequals(word, "off")) {
+    force(0, 0);
+    return app::reply_printf(out, true, "forcedrown off");
+  }
+  u64 actor_bits = 0;
+  i32 frames = 60;
+  const std::string_view count = next_token(rest);
+  bool count_ok = count.empty();
+  if (!count_ok) {
+    const auto parsed = app::parse_int(count);
+    count_ok = parsed.has_value() && *parsed >= 1;
+    if (count_ok)
+      frames = *parsed;
+  }
+  if (!parse_hex64_value(word, actor_bits) || !actor_bits || !count_ok)
+    return app::reply_err(out, "forcedrown: an actor's hex address, then frames (60 unless said); or off");
+  const uptr actor = static_cast<uptr>(actor_bits);
+  if (kind(actor) == kDrownNone)
+    return app::reply_printf(out, false,
+                             "forcedrown: %#llx doesn't drown (not a cucco, dog or horse)",
+                             static_cast<unsigned long long>(actor_bits));
+  force(actor, frames);
+  return app::reply_printf(out, true, "forcedrown %#llx for %d frames",
+                           static_cast<unsigned long long>(actor_bits), static_cast<int>(frames));
+}
+
 std::span<const app::FeatureVerb> DrownViewFeature::remote_verbs() const noexcept {
   static constexpr std::array kVerbs{
       app::feature_verb("drown", &DrownViewFeature::remote_drown),
-      app::feature_verb("aidump", &DrownViewFeature::remote_aidump)};
+      app::feature_verb("aidump", &DrownViewFeature::remote_aidump),
+      app::feature_verb("drownnodes", &DrownViewFeature::remote_drownnodes),
+      app::feature_verb("forcedrown", &DrownViewFeature::remote_forcedrown)};
   return kVerbs;
 }
 

@@ -1448,7 +1448,8 @@ bool ObjectOrderFeature::start_into(platform::IFileSystem& fs, std::string_view 
     tag[tn] = '\0';
     if (!tag[0])
       std::snprintf(tag.data(), tag.size(), "%s", "object-order");
-    std::snprintf(g.stream_name.data(), g.stream_name.size(), "%s_%s.bin", tag.data(), when.data());
+    std::snprintf(g.stream_name.data(), g.stream_name.size(), "%.35s_%.15s.bin", tag.data(),
+                  when.data());
     std::snprintf(g.stream_path.data(), g.stream_path.size(), "%.*s/%s",
                   static_cast<int>(kDir.size()), kDir.data(), g.stream_name.data());
     (void)platform::ensure_dir_path(fs, kDir);
